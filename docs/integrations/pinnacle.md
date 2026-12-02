@@ -64,7 +64,7 @@ A number Meta still shows as **Pending** isn't registered on the Cloud API. When
 | `provider_webhook_mismatch`    | Needs attention from support               | **Reset webhook**; check _Multiple Callback_ in the panel                                                             |
 | `register_at_partner`          | Being registered                           | **Register number** on the number card (uses `WHATSAPP_REGISTER_PIN`), or register in Pinnacle's panel, then **Sync** |
 | `pin_required`                 | Enter PIN                                  | The number has its own two-step PIN: enter it in **Enter PIN**                                                        |
-| calling `provider_unsupported` | Calling not available on this number       | Ask Pinnacle to enable WhatsApp Voice (_Admin → Whatsapp Voice Requests_)                                             |
+| calling `provider_unsupported` | Pinnacle refused calling (its words shown) | Ask Pinnacle to enable WhatsApp Voice (_Admin → Whatsapp Voice Requests_), then **Read again** and turn calling on    |
 
 ## Partner balance
 
@@ -125,9 +125,9 @@ All routes below are superadmin only, refused while impersonating, and answer `5
 
 ## Open with Pinnacle
 
-1. Production host of the WhatsApp Voice API.
-2. Are `calls` webhooks (connect with SDP, terminate) relayed by `setwebhook` unchanged and quickly?
-3. SDP passthrough both ways: business-initiated `connect`, and user-initiated `pre_accept` / `accept`.
+1. ~~Production host of the WhatsApp Voice API.~~ Answered (WPC, Dec 2026): the same host as messages, `https://partnersv1.pinbot.ai/v3`.
+2. ~~Are `calls` webhooks relayed by `setwebhook` unchanged and quickly?~~ Yes: `calls` events of the number reached us through the relay (1 Dec 2026).
+3. ~~SDP passthrough both ways?~~ Yes, per the Voice Wrapper document (`session.sdp` on `connect`, `pre_accept`, `accept`).
 4. Exact paths for phone number and profile reads (`/v3/business/{id}`), block users and media delete.
 5. Rate limits per key and number.
 6. Does `setwebhook` override the panel's _Multiple Callback_, and is it allowed for numbers onboarded through their Embedded Signup? Does `getwebhook` echo our headers? We accept the read-back without headers.
@@ -147,9 +147,30 @@ API: `POST /api/v1/whatsapp/channels/{id}/switch-to-meta` `{ code, wabaId, phone
 
 Open question for Pinnacle: when a WABA is subscribed to both apps, Pinnacle must not answer `calls` events of a switched number.
 
-## Calls via Meta direct, messages on the partner (PMC)
+## Calls via Pinnacle (WPC)
 
-Pinnacle carries no calling (no `calls` webhooks, no calling settings or call control). A managed number can keep **everything else** on Pinnacle (messages, templates, campaigns, media, profile, credit line) and run **only calls** over the Meta Graph API with our app's token. [ADR 0053](../adr/0053-managed-number-meta-direct-calling.md).
+A managed number's WhatsApp calls (incoming and outgoing, team and AI) run over Pinnacle's **WhatsApp Voice Wrapper API** with the number's API key — the default, no Meta App Review needed. [ADR 0055](../adr/0055-calls-via-pinnacle.md).
+
+| Action                                 | Request (host `PINNACLE_VOICE_BASE_URL` = `PINNACLE_BASE_URL`, `/v3`, header `apikey`) | Doc §    |
+| -------------------------------------- | -------------------------------------------------------------------------------------- | -------- |
+| Start a call                           | `POST /{phone_number_id}/calls` `action: connect`, `session { sdp_type: offer, sdp }`  | 2.9      |
+| Pre-accept / accept an incoming call   | `POST /{phone_number_id}/calls` `action: pre_accept` / `accept`, `session` (answer)    | 2.6–2.7  |
+| Reject                                 | `POST /{phone_number_id}/calls` `action: reject` (assumed — not in the doc)            | —        |
+| End                                    | `POST /{phone_number_id}/calls` `action: terminate`                                    | 2.8      |
+| Turn calling on / off, hours, callback | `POST /{phone_number_id}/settings` with the **whole** `calling` object                 | 3.1, 3.3 |
+| A customer's call permission           | `GET /{phone_number_id}/call_permissions?user_wa_id=…`                                 | 3.2      |
+| Permission request / call button       | normal `/messages` and `/message_templates` (relayed as for any message)               | 1–2.5    |
+
+- **Settings are write-only.** Pinnacle has no `GET /settings`, so our panel shows the values **last set from here** ("Set from here …"). Every write sends the whole `calling` object (status, icon, call hours with time zone, callback permission). Hours set in Pinnacle's panel are overwritten by ours. A relayed `account_settings_update` updates our row.
+- **Read again** checks the key (`getuserdetails`) and our webhook (`getwebhook`), and clears an old "partner doesn't support" mark — it never reads settings.
+- **Errors:** Pinnacle's `{ status: "failed", message }` on a settings write → `502 WA_PARTNER_CALLING_FAILED` with its words; a 404 → calling `unavailable / provider_unsupported` with its words (ask Pinnacle to enable WhatsApp Voice, then Read again). Numbers in its messages are masked.
+- **Test calling API** (read-only, no call placed): key, webhook, calls API reachable (a `terminate` of a call id that doesn't exist — an answer about the call id = reachable; 401 = key refused; 404 = no calls API), settings (info), customer permission (with a number).
+- `call_permissions`: we send `user_wa_id` as digits; if Pinnacle refuses the parameter, the client retries once with `+digits` and keeps that form.
+- Server: `PINNACLE_VOICE_BASE_URL` must be **unset** (or `https://partnersv1.pinbot.ai`) — never the test load balancer of the document.
+
+## Calls via Meta direct, messages on the partner (PMC) — optional
+
+**Optional** since WPC: calls run over Pinnacle by default (above). A managed number can still keep **everything else** on Pinnacle (messages, templates, campaigns, media, profile, credit line) and run **only calls** over the Meta Graph API with our app's token — this needs Meta App Review (Advanced access) and, on a partner credit line, a Multi-Partner Solution. [ADR 0053](../adr/0053-managed-number-meta-direct-calling.md).
 
 1. Number details → **Calling** → **Calling on karo (Meta direct)**. Our Embedded Signup popup opens. Pick the **same** WABA and number (the dialog shows its last 4 digits). A superadmin in Full access, or on the admin route, can instead paste a **System User token** that has the WABA assigned (Advanced).
 2. The server checks the token (valid, `whatsapp_business_management` + `whatsapp_business_messaging`, this WABA, this number), subscribes our app to the WABA, makes sure the app webhook has `calls`, and turns calling ON at WhatsApp. Each step shows ✅ / ❌. A failed step can be retried with **Check / Fix** (the token is kept).
@@ -157,7 +178,7 @@ Pinnacle carries no calling (no `calls` webhooks, no calling settings or call co
    - Meta sends this number's `calls` and `account_settings_update` straight to `/api/v1/webhooks/meta`. Its messages and statuses from Meta are ignored, because they come through the relay.
    - The relay's `calls` copies are dropped.
    - Call control and calling settings use Graph.
-4. **Calling off** removes the token. Our app leaves the WABA when no other number of ours uses it. Calling can also be turned off at WhatsApp.
+4. **Calling off** removes the token. Our app leaves the WABA when no other number of ours uses it. Calling can also be turned off at WhatsApp. The number's calls go back to Pinnacle (calling **off** until turned on there from our panel).
 5. A token Meta stops accepting turns the number to `error`: calling becomes unavailable, owners get the bell `whatsapp.meta_calling_broken`, and healthwatch raises `wa-meta-calling-broken`.
 
 Meta bills the calls to the WABA's payment method, the partner's credit line. Our wallet charges calls as before.
