@@ -43,7 +43,9 @@ No env change (`PINNACLE_VOICE_BASE_URL` stays unset = the message host `https:/
 
 ## Release
 
-RELEASE_PLACEHOLDER
+- Backend `main`: `44aa715` (code + tests), `d88286c` (docs). Frontend `main`: `3a7df2a`.
+- Client repo (Cell24x7/cell-ai-voicebot, `cell-ai-voicebot-phase13`): commit `62d7ecc`, tag **`release-20261203-d88286c`** (dry run first, no force push).
+- Client team: pull + rebuild + the usual deploy steps. **`PINNACLE_VOICE_BASE_URL` must be unset or `https://partnersv1.pinbot.ai`** (never the document's test load balancer). No other env change, no migration.
 
 ## Live check (owner present, after the client deploys)
 
