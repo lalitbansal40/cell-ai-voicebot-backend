@@ -9,7 +9,11 @@ import { createLogger } from '../../shared/logger';
 
 import { isProviderBalanceLow, isProviderUnsupported, PROVIDER_ERROR_TYPES } from './errors';
 import { createGraphMetaClient } from './graph.client';
-import { createPinnacleClient, PINNACLE_UNSUPPORTED } from './pinnacle.client';
+import {
+  createPinnacleClient,
+  PINNACLE_UNSUPPORTED,
+  resetPinnaclePermissionsForm,
+} from './pinnacle.client';
 import { MetaApiError } from './types';
 
 const stub = useStubServer();
@@ -52,6 +56,7 @@ const failed = (message: string) => json(200, { code: 100, status: 'failed', mes
 beforeEach(() => {
   stub.reset();
   logLines.length = 0;
+  resetPinnaclePermissionsForm();
 });
 
 describe('Pinnacle client — coverage', () => {
@@ -96,7 +101,7 @@ describe('Pinnacle client — relayed Graph paths', () => {
     expect(req.headers.authorization).toBeUndefined();
   });
 
-  it('templates, WABA, mark read, block, register, settings, permissions', async () => {
+  it('templates, WABA, mark read, block, register', async () => {
     const c = client();
     stub.next(json(200, fixture('graph-templates-page1.json')));
     await c.listTemplates(KEY, WABA);
@@ -131,15 +136,6 @@ describe('Pinnacle client — relayed Graph paths', () => {
     stub.next(json(200, fixture('graph-success.json')));
     await c.registerPhone(KEY, PHONE, '123456');
     expect(last().path).toBe(`/v3/${PHONE}/register`);
-    stub.next(json(200, fixture('graph-phone-settings.json')));
-    await c.getPhoneSettings(KEY, PHONE);
-    expect(last().path).toBe(`/v3/${PHONE}/settings`);
-    stub.next(json(200, fixture('graph-call-permissions.json')));
-    await c.getCallPermissions(KEY, PHONE, '919000000001');
-    expect(last()).toMatchObject({
-      path: `/v3/${PHONE}/call_permissions`,
-      query: { user_wa_id: '919000000001' },
-    });
     for (const r of stub.requests) expect(r.headers.apikey).toBe(KEY);
   });
 
@@ -187,6 +183,99 @@ describe('Pinnacle client — relayed Graph paths', () => {
       expect(JSON.parse(last().body)).toMatchObject({ action, call_id: 'wacid.1' });
       expect(last().headers.apikey).toBe(KEY);
     }
+  });
+});
+
+describe('Pinnacle client — Voice Wrapper calling (WPC)', () => {
+  const FULL = {
+    status: 'ENABLED' as const,
+    callIconVisibility: 'DEFAULT' as const,
+    callHours: {
+      status: 'ENABLED' as const,
+      timezoneId: 'Asia/Kolkata',
+      weekly: [{ day: 'MONDAY' as const, open: '0900', close: '1800' }],
+      holidays: [],
+    },
+    callbackPermissionStatus: 'ENABLED' as const,
+  };
+
+  it('settings can be written (full body, voice host) but never read', async () => {
+    const c = client();
+    const err: unknown = await c.getPhoneSettings(KEY, PHONE).catch((e: unknown) => e);
+    expect(isProviderUnsupported(err)).toBe(true);
+    expect(stub.requests).toHaveLength(0);
+    stub.next(json(200, { success: true }));
+    await c.updateCallingSettings(KEY, PHONE, FULL);
+    expect(last()).toMatchObject({ method: 'POST', path: `/voice/v3/${PHONE}/settings` });
+    expect(last().headers.apikey).toBe(KEY);
+    expect(JSON.parse(last().body)).toMatchObject({
+      calling: {
+        status: 'ENABLED',
+        call_icon_visibility: 'DEFAULT',
+        call_hours: {
+          status: 'ENABLED',
+          timezone_id: 'Asia/Kolkata',
+          weekly_operating_hours: [
+            { day_of_week: 'MONDAY', open_time: '0900', close_time: '1800' },
+          ],
+        },
+        callback_permission_status: 'ENABLED',
+      },
+    });
+  });
+
+  it('a settings write the partner refuses (HTTP 200 failed) → provider_error with its message', async () => {
+    stub.next(failed('WhatsApp Voice is not enabled for this number'));
+    const err = (await client()
+      .updateCallingSettings(KEY, PHONE, FULL)
+      .catch((e: unknown) => e)) as MetaApiError;
+    expect(err.type).toBe(PROVIDER_ERROR_TYPES.error);
+    expect(err.message).toContain('WhatsApp Voice is not enabled');
+  });
+
+  it('call permissions on the voice host; a user_wa_id format error is retried once with +digits and remembered', async () => {
+    const c = client();
+    stub.next(json(200, fixture('graph-call-permissions.json')));
+    await c.getCallPermissions(KEY, PHONE, '919000000001');
+    expect(last()).toMatchObject({
+      path: `/voice/v3/${PHONE}/call_permissions`,
+      query: { user_wa_id: '919000000001' },
+    });
+    // a fresh process: the partner wants the doc's `+` form
+    resetPinnaclePermissionsForm();
+    stub.reset();
+    stub.next(json(400, { code: 400, status: 'failed', message: 'Invalid param user_wa_id' }));
+    stub.next(json(200, fixture('graph-call-permissions.json')));
+    await c.getCallPermissions(KEY, PHONE, '919000000001');
+    expect(stub.requests).toHaveLength(2);
+    expect(last().query).toEqual({ user_wa_id: '+919000000001' });
+    stub.next(json(200, fixture('graph-call-permissions.json')));
+    await c.getCallPermissions(KEY, PHONE, '919000000002');
+    expect(stub.requests).toHaveLength(3);
+    expect(last().query).toEqual({ user_wa_id: '+919000000002' });
+  });
+
+  it('other permission errors are not retried', async () => {
+    stub.next(json(401, { code: 401, status: 'failed', message: 'Invalid API key' }));
+    const err = (await client()
+      .getCallPermissions(KEY, PHONE, '919000000001')
+      .catch((e: unknown) => e)) as MetaApiError;
+    expect(err.tokenInvalid).toBe(true);
+    expect(stub.requests).toHaveLength(1);
+  });
+
+  it('a call action the partner refuses keeps its message; balance low is recognised', async () => {
+    const c = client();
+    stub.next(failed('Call not allowed for this number'));
+    const err = (await c
+      .acceptCall(KEY, PHONE, 'wacid.1', 'v=0 a', 'opaque')
+      .catch((e: unknown) => e)) as MetaApiError;
+    expect(err.message).toContain('Call not allowed');
+    stub.next(failed('Insufficient Balance'));
+    const low: unknown = await c
+      .startCall(KEY, PHONE, { to: '919000000001', sdpOffer: 'v=0' })
+      .catch((e: unknown) => e);
+    expect(isProviderBalanceLow(low)).toBe(true);
   });
 });
 

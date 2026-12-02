@@ -377,11 +377,21 @@ describe('calls of a managed number over Meta Graph (PMC-T9)', () => {
     expect(items.find((i) => i.key === 'calls_webhook')).toMatchObject({ ok: true });
     expect(items.find((i) => i.key === 'app_permission')).toMatchObject({ ok: true });
     expect(items.find((i) => i.key === 'meta_direct')).toMatchObject({ ok: true });
+    // WPC D1: with Meta direct off the calls run over Pinnacle — Meta direct is optional
     const off = { ...ch, metaCalling: { ...ch.metaCalling!, status: 'off' as const } };
-    const offItems = (await readiness.read(off)).items;
-    expect(offItems.find((i) => i.key === 'meta_direct')).toMatchObject({
-      ok: false,
-      fix: expect.stringContaining('Calling on karo'),
+    const offRead = await readiness.read(off);
+    expect(offRead.items.find((i) => i.key === 'meta_direct')).toMatchObject({
+      ok: null,
+      detail: expect.stringContaining('Optional'),
     });
+    expect(offRead.items.find((i) => i.key === 'partner_calling')).toBeTruthy();
+    // a broken Meta direct still shows (and still can't be turned on — unavailableReason)
+    const broken = { ...ch, metaCalling: { ...ch.metaCalling!, status: 'error' as const } };
+    expect((await readiness.read(broken)).items.find((i) => i.key === 'meta_direct')).toMatchObject(
+      {
+        ok: false,
+        fix: expect.stringContaining('Check / Fix'),
+      },
+    );
   });
 });

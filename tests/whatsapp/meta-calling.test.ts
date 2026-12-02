@@ -258,7 +258,7 @@ describe('Calling on (Meta direct) — PMC-T3', () => {
     );
   });
 
-  it('Calling off: token removed, back to the partner (provider_unsupported), audited; the sweep skips it', async () => {
+  it('Calling off: token removed, back to the partner (calls via Pinnacle, off until turned on), audited', async () => {
     const m = await managed();
     await enable(m);
     const r = await w.svc.disableMetaCalling(
@@ -270,9 +270,12 @@ describe('Calling on (Meta direct) — PMC-T3', () => {
     expect(r).toMatchObject({ turnedOffAtWhatsApp: true, unsubscribed: true });
     const row = await stored(m.id);
     expect(row?.metaCalling).toMatchObject({ status: 'off', tokenSealed: null, method: null });
+    // WPC D7: not "partner doesn't support" — calling is off and can be turned on via Pinnacle
     expect(row?.calling).toMatchObject({
-      status: 'unavailable',
-      unavailableReason: 'provider_unsupported',
+      status: 'disabled',
+      unavailableReason: null,
+      lastError: null,
+      settingsSource: 'partner_write',
     });
     expect(
       await AuditLogModel.countDocuments({

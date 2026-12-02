@@ -413,6 +413,8 @@ export const ERROR_CODES = {
     message: "This isn't available for managed WhatsApp numbers.",
   },
   WA_PROVIDER_ERROR: { status: 502, message: 'The WhatsApp partner refused the request.' },
+  // WPC: calling settings of a managed number refused by Pinnacle (details carry its words)
+  WA_PARTNER_CALLING_FAILED: { status: 502, message: 'Pinnacle refused the calling change.' },
   WA_PROVIDER_BALANCE_LOW: {
     status: 402,
     message: 'The WhatsApp partner balance is low — contact support.',

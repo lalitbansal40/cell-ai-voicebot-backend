@@ -17,7 +17,12 @@ export const recordMetaCallError = async (
     via: CallingVia;
   },
 ): Promise<ReturnType<typeof metaCallErrorOf>> => {
-  const shape = metaCallErrorOf(input.err, input.op);
+  const raw = metaCallErrorOf(input.err, input.op);
+  // WPC: partner messages may quote a number — digits of 8+ → `…last4` (row, call, panel)
+  const shape =
+    input.via === 'pinnacle'
+      ? { ...raw, message: raw.message.replace(/\d{8,}/g, (d) => `…${d.slice(-4)}`) }
+      : raw;
   const redisCode = shape.metaCode ?? 'unknown';
   const key = `wa:metaerr:${input.channel._id.toString()}:${input.op}:${String(redisCode)}`;
   try {

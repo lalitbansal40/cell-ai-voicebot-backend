@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 import type { Logger } from '../../shared/logger';
 
+import { callPermissionsSchema, toCallPermission } from './call-schemas';
 import { isPinnacleFailureBody, mediaRefused, pinnacleError, providerUnsupported } from './errors';
 import { createGraphMetaClient, createGraphTransport, seg } from './graph.client';
 import {
@@ -13,7 +14,7 @@ import {
   uploadSessionSchema,
 } from './message-schemas';
 import { phoneListSchema, phoneSchema, successSchema, toPhone, toPhoneSummaries } from './schemas';
-import type { MetaClient, MetaUploadFile } from './types';
+import { isMetaApiError, type MetaClient, type MetaUploadFile } from './types';
 
 /**
  * PN: the Pinnacle partner API (`https://partnersv1.pinbot.ai/v3/…`). It relays Meta's
@@ -155,6 +156,37 @@ const getWebhookSchema = z
     return list.find((e) => e.source?.toUpperCase() === 'API') ?? list[0] ?? null;
   });
 
+/**
+ * WPC D9: which `user_wa_id` form Pinnacle's `call_permissions` takes — `null` = not known yet,
+ * `false` = digits (Graph's form), `true` = `+digits` (the Voice Wrapper doc's form).
+ */
+let permissionsWithPlus: boolean | null = null;
+/** Tests: forget the learned form. */
+export const resetPinnaclePermissionsForm = (): void => {
+  permissionsWithPlus = null;
+};
+
+/** A partner 4xx about the `user_wa_id` parameter (not the key, not a missing path). */
+const isParamError = (err: unknown): boolean =>
+  isMetaApiError(err) &&
+  err.status >= 400 &&
+  err.status < 500 &&
+  err.status !== 401 &&
+  err.status !== 403 &&
+  err.status !== 404 &&
+  /user_wa_id|param/i.test(err.message);
+
+/** The calling methods a managed number runs over the Voice Wrapper API (WPC). */
+export const PINNACLE_CALLING_OPS = [
+  'startCall',
+  'preAcceptCall',
+  'acceptCall',
+  'rejectCall',
+  'terminateCall',
+  'updateCallingSettings',
+  'getCallPermissions',
+] as const satisfies readonly (keyof MetaClient)[];
+
 const stringHeaders = (raw: Record<string, unknown> | null | undefined): Record<string, string> =>
   Object.fromEntries(
     Object.entries(raw ?? {}).filter((e): e is [string, string] => typeof e[1] === 'string'),
@@ -222,6 +254,20 @@ export const createPinnacleClient = (options: PinnacleClientOptions): PinnacleCl
     PINNACLE_UNSUPPORTED.map((name) => [name, () => Promise.reject(providerUnsupported(name))]),
   ) as unknown as Pick<MetaClient, (typeof PINNACLE_UNSUPPORTED)[number]>;
 
+  /** WPC D9: `call_permissions` with `user_wa_id=+<digits>` (the doc's form). */
+  const { bearer: voiceBearer } = createGraphTransport({ ...common, baseUrl: voiceBaseUrl });
+  const permissionsPlus = async (key: string, phoneNumberId: string, digits: string) =>
+    toCallPermission(
+      await voiceBearer(
+        'call_permissions.get',
+        'GET',
+        `${seg(phoneNumberId)}/call_permissions`,
+        key,
+        callPermissionsSchema,
+        { query: { user_wa_id: `+${digits}` } },
+      ),
+    );
+
   return {
     ...unsupported,
     provider: 'pinnacle',
@@ -239,11 +285,32 @@ export const createPinnacleClient = (options: PinnacleClientOptions): PinnacleCl
     createTemplate: (key, wabaId, body) => relay.createTemplate(key, wabaId, body),
     editTemplate: (key, templateId, body) => relay.editTemplate(key, templateId, body),
     deleteTemplate: (key, wabaId, target) => relay.deleteTemplate(key, wabaId, target),
-    getPhoneSettings: (key, phoneNumberId) => relay.getPhoneSettings(key, phoneNumberId),
+    // ── calling settings: the Voice Wrapper doc has POST only (WPC D2) ──
+    getPhoneSettings() {
+      return Promise.reject(providerUnsupported('read call settings'));
+    },
+    // WPC D3: the caller sends the whole `calling` object, like the doc (§3.1 / §3.3)
     updateCallingSettings: (key, phoneNumberId, calling) =>
-      relay.updateCallingSettings(key, phoneNumberId, calling),
-    getCallPermissions: (key, phoneNumberId, waId) =>
-      relay.getCallPermissions(key, phoneNumberId, waId),
+      voice.updateCallingSettings(key, phoneNumberId, calling),
+    async getCallPermissions(key, phoneNumberId, waId) {
+      const digits = /^\+?\d+$/.test(waId) ? waId.replace(/^\+/, '') : null;
+      // a BSUID (not a phone number) or the form already learned: one request
+      if (digits === null || permissionsWithPlus === false) {
+        return voice.getCallPermissions(key, phoneNumberId, digits ?? waId);
+      }
+      if (permissionsWithPlus) return permissionsPlus(key, phoneNumberId, digits);
+      try {
+        const answer = await voice.getCallPermissions(key, phoneNumberId, digits);
+        permissionsWithPlus = false;
+        return answer;
+      } catch (err) {
+        // WPC D9: the doc shows `user_wa_id=+91…`; retry once in that form
+        if (!isParamError(err)) throw err;
+        const answer = await permissionsPlus(key, phoneNumberId, digits);
+        permissionsWithPlus = true;
+        return answer;
+      }
+    },
 
     // ── calls: the WhatsApp Voice wrapper host ──
     startCall: (key, phoneNumberId, call) => voice.startCall(key, phoneNumberId, call),

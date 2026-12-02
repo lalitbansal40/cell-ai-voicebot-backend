@@ -72,8 +72,10 @@ const item = (f: ReadinessFacts, key: string) => readinessItems(f).find((i) => i
 describe('calling readiness (T18B.2)', () => {
   it('lists the ten items in a fixed order; a good number has nothing blocking', () => {
     const items = readinessItems(facts());
-    // PMC: `meta_direct` is listed for managed numbers only
-    expect(items.map((i) => i.key)).toEqual(READINESS_KEYS.filter((k) => k !== 'meta_direct'));
+    // PMC / WPC: `meta_direct` and `partner_calling` are listed for managed numbers only
+    expect(items.map((i) => i.key)).toEqual(
+      READINESS_KEYS.filter((k) => k !== 'meta_direct' && k !== 'partner_calling'),
+    );
     expect(blockingProblem(items)).toBeNull();
     expect(item(facts(), 'meta_status')).toMatchObject({
       ok: false,

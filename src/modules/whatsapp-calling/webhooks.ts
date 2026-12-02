@@ -13,7 +13,7 @@ export const createCallingHooks = (deps: {
   settings: CallingSettingsService;
   calls?: CallingHooks['calls'];
 }): CallingHooks => ({
-  settingsUpdate: (channel) => deps.settings.onSettingsWebhook(channel),
+  settingsUpdate: (channel, value) => deps.settings.onSettingsWebhook(channel, value),
   accountUpdate: (channel, value) => deps.settings.onAccountUpdate(channel, value),
   ...(deps.calls ? { calls: deps.calls } : {}),
 });

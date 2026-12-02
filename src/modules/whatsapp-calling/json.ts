@@ -49,6 +49,8 @@ export const callingView = (channel: WhatsAppChannelDoc, now = new Date()) => {
     })),
     syncedAt: iso(c.syncedAt),
     lastError: c.lastError,
+    /** WPC: `partner_write` = a managed number's settings as last set here (no read-back). */
+    settingsSource: c.settingsSource ?? null,
   };
 };
 export type CallingView = ReturnType<typeof callingView>;

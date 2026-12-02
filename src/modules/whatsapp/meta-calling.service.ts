@@ -428,10 +428,12 @@ export const createMetaCallingService = (ctx: WhatsAppContext, hooks: MetaCallin
       {
         $set: {
           metaCalling: defaultMetaCalling(),
-          'calling.status': 'unavailable',
-          'calling.unavailableReason': 'provider_unsupported',
+          // WPC D7: calls go back to Pinnacle — off until turned on there from our panel
+          'calling.status': 'disabled',
+          'calling.unavailableReason': null,
           'calling.syncedAt': nowOf(ctx),
-          'calling.lastError': "The WhatsApp partner doesn't support calling on this number",
+          'calling.settingsSource': 'partner_write',
+          'calling.lastError': null,
         },
       },
     );

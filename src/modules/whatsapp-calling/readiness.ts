@@ -30,8 +30,10 @@ export const READINESS_KEYS = [
   'last_calls_webhook',
   'media',
   'prices',
-  // PMC: a managed number's calls run over Meta Graph (managed numbers only)
+  // PMC: a managed number's calls run over Meta Graph (managed numbers only; optional — WPC)
   'meta_direct',
+  // WPC: a managed number's calls run over Pinnacle's Voice Wrapper API (managed numbers only)
+  'partner_calling',
 ] as const;
 export type ReadinessKey = (typeof READINESS_KEYS)[number];
 
@@ -49,7 +51,8 @@ export const BLOCKING_KEYS: readonly ReadinessKey[] = [
   'messaging_limit',
   'calls_webhook',
   'media',
-  'meta_direct',
+  // WPC D1: calls via Pinnacle are first-class — Meta direct is optional, not required
+  'partner_calling',
 ];
 
 const CACHE_SEC = 3600;
@@ -72,7 +75,7 @@ export interface ReadinessFacts {
     | 'businessVerificationStatus'
     | 'calling'
   > &
-    Partial<Pick<WhatsAppChannelDoc, 'provider' | 'metaCalling'>>;
+    Partial<Pick<WhatsAppChannelDoc, 'provider' | 'metaCalling' | 'pinnacle' | 'status'>>;
   callsWebhook: boolean | null;
   appPermission: boolean | null;
   media: {
@@ -268,22 +271,47 @@ export const readinessItems = (f: ReadinessFacts): ReadinessItem[] => {
         : "Superadmin → WhatsApp billing → Calling rates: import Meta's INR card.",
     },
   ];
-  if (managed) {
+  if (managed && (direct === 'on' || direct === 'error')) {
     items.push({
       key: 'meta_direct',
       ok: direct === 'on',
       detail:
         direct === 'on'
           ? 'Calls via Meta direct — messages stay on the partner'
-          : direct === 'error'
-            ? `Calls via Meta direct stopped: ${c.metaCalling?.error?.message ?? 'check it'}`
-            : 'The partner can’t carry calls — calls need Meta direct',
+          : `Calls via Meta direct stopped: ${c.metaCalling?.error?.message ?? 'check it'}`,
       fix:
         direct === 'on'
           ? null
-          : direct === 'error'
-            ? 'Number details → Calling → "Check / Fix", or turn calling on again.'
-            : 'Number details → Calling → "Calling on karo (Meta direct)".',
+          : 'Number details → Calling → "Check / Fix", or turn Meta direct off to call via Pinnacle.',
+    });
+  } else if (managed) {
+    // WPC D1: calls run over Pinnacle with the number's API key
+    const refused = calling.unavailableReason === 'provider_unsupported';
+    const keyOk = Boolean(c.pinnacle?.keyCheckedAt) && c.status !== 'needs_reconnect';
+    const hookOk = Boolean(c.pinnacle?.webhookSetAt);
+    items.push({
+      key: 'partner_calling',
+      ok: keyOk && hookOk && !refused,
+      detail: refused
+        ? `Pinnacle refused calling${calling.lastError ? `: ${calling.lastError}` : ''}`
+        : !keyOk
+          ? 'The Pinnacle API key is not checked or was rejected'
+          : !hookOk
+            ? 'The Pinnacle webhook is not set for this number'
+            : 'Calls via Pinnacle (partner API)',
+      fix: refused
+        ? 'Ask Pinnacle to enable WhatsApp Voice for this number (their panel → Admin → Whatsapp Voice Requests), then Read again.'
+        : !keyOk
+          ? 'Ask support to replace the partner API key.'
+          : !hookOk
+            ? 'Ask support to reset the partner webhook for this number.'
+            : null,
+    });
+    items.push({
+      key: 'meta_direct',
+      ok: null,
+      detail: 'Optional: calls via Meta direct (not needed)',
+      fix: null,
     });
   }
   return items;

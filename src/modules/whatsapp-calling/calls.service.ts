@@ -1117,6 +1117,7 @@ export const createWhatsAppCalls = (deps: WhatsAppCallsDeps) => {
           metaCode: diagnostic.metaCode,
           message: diagnostic.message,
           op: diagnostic.op,
+          type: diagnostic.type,
         },
       });
       await publishCallCompleted(entry.callId);
@@ -1331,6 +1332,7 @@ export const createWhatsAppCalls = (deps: WhatsAppCallsDeps) => {
           metaCode: diagnostic.metaCode,
           message: diagnostic.message,
           op: diagnostic.op,
+          type: diagnostic.type,
         },
       });
       return;

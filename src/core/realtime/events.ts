@@ -43,7 +43,14 @@ export interface WsEventMap {
     durationSec: number;
     disposition: string | null;
     costMicros: number;
-    error?: { code: string; metaCode: number | null; message: string; op?: string };
+    /** `type` (WPC): `provider_*` = the partner's (Pinnacle's) answer, not Meta's. */
+    error?: {
+      code: string;
+      metaCode: number | null;
+      message: string;
+      op?: string;
+      type?: string | null;
+    };
   };
   /** CM: a team campaign's calling session changed (who joined, states) — refetch the board. */
   'campaign.session': { campaignId: string };

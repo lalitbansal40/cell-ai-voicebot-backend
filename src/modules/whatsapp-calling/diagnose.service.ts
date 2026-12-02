@@ -11,6 +11,7 @@ import {
 import { AppError, NotFoundError } from '../../shared/errors/app-error';
 import { recordAudit, type AuditActorInput } from '../audit/audit.service';
 import { callingClientFor, type WhatsAppContext } from '../whatsapp/context';
+import { pinnacleWebhookUrl } from '../whatsapp/pinnacle-webhooks.service';
 
 import { LOW_TIERS } from './availability';
 import { metaCallErrorOf } from './errors';
@@ -18,10 +19,17 @@ import { recordMetaCallError } from './meta-errors';
 
 export interface CallingDiagnoseStep {
   key: 'token' | 'phone' | 'settings' | 'webhook' | 'send' | 'permission';
-  ok: boolean;
+  /** `null` = information only (never a failure). */
+  ok: boolean | null;
   detail: string;
   metaCode: number | null;
+  /** WPC: the HTTP status the provider answered (when a request failed). */
+  httpStatus?: number | null;
 }
+
+/** Digits of 8+ (phone numbers) → `…last4`; ≤ 300 chars. */
+const maskDigits = (text: string): string =>
+  text.replace(/\d{8,}/g, (d) => `…${d.slice(-4)}`).slice(0, 300);
 
 /** A call id that never exists: the "send" probe of Test calling API places nothing. */
 export const SEND_PROBE_CALL_ID = 'wacid.notifynow-permission-probe';
@@ -62,34 +70,122 @@ export const createCallingDiagnose = (
     const run = async (
       key: CallingDiagnoseStep['key'],
       op: Parameters<typeof metaCallErrorOf>[1],
-      task: () => Promise<{ ok: boolean; detail: string; metaCode?: number | null }>,
+      task: () => Promise<{
+        ok: boolean | null;
+        detail: string;
+        metaCode?: number | null;
+        httpStatus?: number | null;
+      }>,
     ) => {
       try {
         const out = await task();
-        steps.push({ key, ok: out.ok, detail: out.detail, metaCode: out.metaCode ?? null });
+        steps.push({
+          key,
+          ok: out.ok,
+          detail: out.detail,
+          metaCode: out.metaCode ?? null,
+          httpStatus: out.httpStatus ?? null,
+        });
       } catch (err) {
         const diag = metaCallErrorOf(err, op);
         await recordMetaCallError(ctx, { channel, op, err, via });
         steps.push({
           key,
           ok: false,
-          detail: diag.message.slice(0, 300),
+          detail: maskDigits(diag.message),
           metaCode: diag.metaCode,
+          httpStatus: diag.httpStatus,
         });
       }
     };
 
     if (api.provider === 'pinnacle') {
-      const unsupported: CallingDiagnoseStep['key'][] = [
-        'token',
-        'phone',
-        'settings',
-        'webhook',
-        'send',
-      ];
-      if (input.contactPhone) unsupported.push('permission');
-      for (const key of unsupported)
-        steps.push({ key, ok: false, detail: 'provider_unsupported', metaCode: null });
+      // WPC D8: real, read-only checks against Pinnacle's Voice Wrapper API (no call placed)
+      const pinnacle = ctx.pinnacle;
+      const pnid = channel.phoneNumberId ?? '';
+      if (!pinnacle) throw new AppError('WA_PROVIDER_NOT_CONFIGURED');
+      await run('token', 'settings.get', async () => {
+        await pinnacle.getUserDetails(token);
+        return { ok: true, detail: 'Pinnacle API key valid.' };
+      });
+      steps.push({
+        key: 'phone',
+        ok: null,
+        detail: 'Number facts come from the partner sync (Sync now).',
+        metaCode: null,
+        httpStatus: null,
+      });
+      const calling = channel.calling;
+      steps.push({
+        key: 'settings',
+        ok: null,
+        detail: `Pinnacle can't report call settings — last set here: ${
+          calling?.syncedAt
+            ? calling.syncedAt.toISOString().slice(0, 16).replace('T', ' ')
+            : 'never'
+        } UTC, calling ${calling?.status ?? 'disabled'}.`,
+        metaCode: null,
+        httpStatus: null,
+      });
+      await run('webhook', 'settings.get', async () => {
+        const hook = await pinnacle.getWebhook(token, pnid);
+        const ours = hook?.url === pinnacleWebhookUrl(ctx.env, channel._id);
+        return {
+          ok: ours,
+          detail: ours
+            ? 'Pinnacle sends this number’s events (incl. calls) to us.'
+            : hook
+              ? 'Pinnacle sends this number’s events elsewhere — Reset webhook.'
+              : 'No Pinnacle webhook is set for this number — Reset webhook.',
+        };
+      });
+      // a terminate of a call id that doesn't exist places nothing: an answer about the call
+      // id means the calls API is there and takes our key
+      await run('send', 'calls.terminate', async () => {
+        try {
+          await pinnacle.terminateCall(token, pnid, SEND_PROBE_CALL_ID);
+          return { ok: true, detail: 'Pinnacle calls API reachable.' };
+        } catch (err) {
+          const diag = metaCallErrorOf(err, 'calls.terminate');
+          const status = diag.httpStatus ?? 0;
+          const keyRefused = status === 401 || status === 403;
+          const missing = status === 404 || diag.type === 'provider_unsupported';
+          const permission = isSendPermissionError(diag.metaCode);
+          if (keyRefused || missing || permission || status === 0 || status >= 500) {
+            await recordMetaCallError(ctx, { channel, op: 'calls.terminate', err, via });
+            return {
+              ok: false,
+              metaCode: diag.metaCode,
+              httpStatus: diag.httpStatus,
+              detail: `${
+                keyRefused
+                  ? 'Pinnacle refused the API key'
+                  : missing
+                    ? 'Pinnacle has no calls API for this number'
+                    : permission
+                      ? 'WhatsApp refused call actions on this number'
+                      : 'Pinnacle did not answer'
+              }: ${maskDigits(diag.message)}`,
+            };
+          }
+          return {
+            ok: true,
+            metaCode: diag.metaCode,
+            httpStatus: diag.httpStatus,
+            detail: 'Pinnacle calls API reachable (test call id unknown, as expected).',
+          };
+        }
+      });
+      if (input.contactPhone) {
+        const waId = input.contactPhone.replace(/\D/g, '');
+        await run('permission', 'permissions.get', async () => {
+          const permission = await pinnacle.getCallPermissions(token, pnid, waId);
+          return {
+            ok: permission.status !== 'no_permission',
+            detail: `Customer permission: ${permission.status.replace(/_/g, ' ')}.`,
+          };
+        });
+      }
     } else {
       await run('token', 'settings.get', async () => {
         const debug = await api.debugToken(token);
@@ -204,7 +300,7 @@ export const createCallingDiagnose = (
         });
       }
     }
-    const failedKeys = steps.filter((step) => !step.ok).map((step) => step.key);
+    const failedKeys = steps.filter((step) => step.ok === false).map((step) => step.key);
     await recordAudit({
       accountId,
       actor,

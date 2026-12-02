@@ -10,7 +10,12 @@ import {
   type PinnacleUserNumber,
   type PinnacleWebhook,
 } from './pinnacle.client';
-import { isMetaApiError, type MetaApiError, type MetaClient } from './types';
+import {
+  isMetaApiError,
+  type MetaApiError,
+  type MetaCallingSettingsUpdate,
+  type MetaClient,
+} from './types';
 
 /**
  * PN: in-process Pinnacle for dev / tests / E2E (D5). It wraps the fake Meta client:
@@ -39,6 +44,8 @@ export interface FakePinnacleClient extends PinnacleClient {
   readonly fake: true;
   /** Every call (op + phone / WABA id) — tests assert routing on it. */
   readonly calls: FakePinnacleCall[];
+  /** WPC: the bodies of `POST /{phone}/settings` (the full `calling` object, D3). */
+  readonly settingsWrites: { phoneNumberId: string; calling: MetaCallingSettingsUpdate }[];
   /** The next call of `op` throws `error` (default: a Pinnacle `status: failed`). */
   failNext(op: keyof PinnacleClient, error?: MetaApiError): void;
   /** Test knob: `setwebhook` answers success but stores nothing (echo mismatch). */
@@ -64,12 +71,15 @@ const balanceLow = () =>
     status: 'failed',
     message: 'Insufficient Balance',
   }) as MetaApiError;
-const partnerFailed = () =>
+export const partnerFailed = (message = 'Partner request failed') =>
   pinnacleError(200, {
     code: 100,
     status: 'failed',
-    message: 'Partner request failed',
+    message,
   }) as MetaApiError;
+/** WPC: a path the partner doesn't have (HTTP 404). */
+export const partnerNotFound = (message = 'Not Found') =>
+  pinnacleError(404, { code: 404, status: 'failed', message }) as MetaApiError;
 
 export const createFakePinnacleClient = (
   meta: FakeMetaClient,
@@ -79,6 +89,7 @@ export const createFakePinnacleClient = (
   const key = (name: string) => `${prefix}fake-pinnacle-${name}`;
   const keyHash = (apiKey: string) => createHash('sha256').update(apiKey).digest('hex');
   const calls: FakePinnacleCall[] = [];
+  const settingsWrites: FakePinnacleClient['settingsWrites'] = [];
   const failures = new Map<string, MetaApiError[]>();
   let ignoreWrites = false;
 
@@ -125,6 +136,7 @@ export const createFakePinnacleClient = (
     provider: 'pinnacle' as const,
     fake: true as const,
     calls,
+    settingsWrites,
     getWaba: relay('getWaba'),
     listPhoneNumbers: relay('listPhoneNumbers'),
     getPhoneNumber: relay('getPhoneNumber'),
@@ -146,8 +158,22 @@ export const createFakePinnacleClient = (
     acceptCall: relay('acceptCall'),
     rejectCall: relay('rejectCall'),
     terminateCall: relay('terminateCall'),
-    getPhoneSettings: relay('getPhoneSettings'),
-    updateCallingSettings: relay('updateCallingSettings'),
+    // WPC D2: like the real Voice Wrapper API — settings can be written, not read
+    getPhoneSettings(_apiKey: string, phoneNumberId: string) {
+      calls.push({ op: 'getPhoneSettings', target: phoneNumberId });
+      return Promise.reject(providerUnsupported('read call settings'));
+    },
+    async updateCallingSettings(
+      apiKey: string,
+      phoneNumberId: string,
+      calling: MetaCallingSettingsUpdate,
+    ) {
+      track('updateCallingSettings', phoneNumberId);
+      const token = await tokenOf(apiKey);
+      settingsWrites.push({ phoneNumberId, calling });
+      // the fake Meta keeps the number's calling state (calls simulate against it)
+      await meta.updateCallingSettings(token, phoneNumberId, calling);
+    },
     getCallPermissions: relay('getCallPermissions'),
 
     // the fake Meta's media / upload calls take no id as 2nd argument

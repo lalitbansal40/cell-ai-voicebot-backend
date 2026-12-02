@@ -35,6 +35,14 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ### Fixed
 
+- **Calls on managed numbers through Pinnacle (WPC)** — 2026-12-03 · [ADR 0055](docs/adr/0055-calls-via-pinnacle.md)
+  - Incoming and outgoing WhatsApp calls of a managed number run over Pinnacle's Voice Wrapper API with the number's key; Meta direct is optional.
+  - Pinnacle has no read of call settings: our panel keeps what was last set here (`calling.settingsSource`), every write sends the whole `calling` object, Read again / the daily job / webhooks never lock the number any more (old locks clear on the next Read again).
+  - Readiness: new blocking item `partner_calling`; `meta_direct` is informational. Turning Meta direct off leaves calling off (not "unsupported").
+  - Pinnacle's own words on refusals: new error code `WA_PARTNER_CALLING_FAILED` (502); a 404 marks "Pinnacle refused calling" with its message (numbers masked).
+  - Test calling API runs real read-only Pinnacle checks (key, webhook, calls API, permission); steps may be informational (`ok: null`) and carry `httpStatus`.
+  - Partner API reference lists the calling endpoints. No env change (`PINNACLE_VOICE_BASE_URL` stays unset), no migration.
+
 - **Meta error logs never carry the request token** — 2026-11-26: Meta sometimes quotes the token in its error text; the warn log now redacts it (WCF follow-up).
 - **Production index step includes Meta call errors** — 2026-11-26: `db:sync-indexes` now registers `MetaCallError`, so its 7-day retention index is built on deploy (WCF follow-up).
 

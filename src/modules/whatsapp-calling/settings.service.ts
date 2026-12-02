@@ -1,8 +1,12 @@
 import { Types } from 'mongoose';
+import { z } from 'zod';
 
 import { getEmail } from '../../core/email';
 import {
+  callingBlockSchema,
   isCallingRestrictionType,
+  isMetaApiError,
+  toCallingSettings,
   type MetaCallingSettings,
   type MetaCallingSettingsUpdate,
 } from '../../core/meta';
@@ -40,11 +44,17 @@ import {
   type WhatsAppContext,
 } from '../whatsapp/context';
 import { noteMetaCallingBroken } from '../whatsapp/meta-calling-alerts';
+import { pinnacleWebhookUrl } from '../whatsapp/pinnacle-webhooks.service';
 import { resetManagedNumbersCache } from '../whatsapp/webhooks.service';
 
 import { callingUnavailableReason } from './availability';
 import type { CallingSettingsPatchInput } from './calling.schema';
-import { isMetaTokenInvalid, isPartnerCallingUnsupported, withCallErrors } from './errors';
+import {
+  isMetaTokenInvalid,
+  isPartnerCallingUnsupported,
+  isPartnerRefusal,
+  withCallErrors,
+} from './errors';
 import { aiRouteProblems } from './incoming-default';
 import { callingView, type CallingView } from './json';
 import { CALLING_NOTIFICATIONS } from './notification-types';
@@ -140,6 +150,49 @@ export const readBackMismatch = (
   return off;
 };
 
+/** `account_settings_update` as relayed by the partner (Meta's payload, unchanged). */
+const settingsWebhookSchema = z.looseObject({
+  phone_number_settings: z.looseObject({ calling: callingBlockSchema.nullish() }),
+});
+
+/** Digits of 8+ (phone numbers, ids) → `…last4`; ≤ 300 chars (WPC D4). */
+const maskPartnerText = (text: string): string =>
+  text.replace(/\d{8,}/g, (d) => `…${d.slice(-4)}`).slice(0, 300);
+
+/** The partner's own words of a raw or mapped error (masked), or `null`. */
+export const partnerMessageOf = (err: unknown): string | null => {
+  const raw = err instanceof AppError && isMetaApiError(err.cause) ? err.cause : err;
+  if (!isMetaApiError(raw)) return null;
+  const text = (raw.detail ?? raw.message).trim();
+  return text ? maskPartnerText(text) : null;
+};
+
+/**
+ * WPC D3: the whole `calling` object for Pinnacle's `POST /{phone}/settings` — our stored
+ * settings merged with the patch (the Voice Wrapper doc only shows full bodies).
+ */
+export const partnerBody = (
+  calling: WaCalling,
+  patch: CallingSettingsPatchInput,
+): MetaCallingSettingsUpdate => {
+  const status = patch.status ?? (calling.status === 'enabled' ? 'enabled' : 'disabled');
+  const hours = patch.callHours ?? calling.callHours;
+  const countries = patch.iconCountries ?? calling.iconCountries;
+  return {
+    status: status === 'enabled' ? 'ENABLED' : 'DISABLED',
+    callIconVisibility: patch.callIconVisibility ?? calling.callIconVisibility,
+    ...(countries.length ? { iconCountries: [...new Set(countries)] } : {}),
+    callHours: {
+      status: hours.enabled ? 'ENABLED' : 'DISABLED',
+      timezoneId: hours.timezone,
+      weekly: hours.weekly,
+      holidays: hours.holidays,
+    },
+    callbackPermissionStatus:
+      (patch.callbackPermission ?? calling.callbackPermission) ? 'ENABLED' : 'DISABLED',
+  };
+};
+
 export const createCallingSettings = (deps: CallingDeps) => {
   const { ctx } = deps;
   const callApi = (channelId: Types.ObjectId | string) => callingApiOf(deps, channelId);
@@ -157,13 +210,69 @@ export const createCallingSettings = (deps: CallingDeps) => {
    * for the manual sync; jobs / webhooks store `lastError` and carry on.
    */
   /** PN (D15): calling is unavailable on a managed number the partner can't call with. */
-  const markPartnerUnsupported = (channel: WhatsAppChannelDoc) =>
+  const markPartnerUnsupported = (channel: WhatsAppChannelDoc, message?: string | null) =>
     save(channel._id, {
       'calling.status': 'unavailable',
       'calling.unavailableReason': 'provider_unsupported',
       'calling.syncedAt': nowOf(ctx),
-      'calling.lastError': "The WhatsApp partner doesn't support calling on this number",
+      'calling.lastError': message
+        ? maskPartnerText(`Pinnacle refused calling on this number: ${message}`)
+        : "The WhatsApp partner doesn't support calling on this number",
     });
+
+  /**
+   * WPC D5 / D6: a managed number's calls run over Pinnacle, which can't report call
+   * settings (no GET). Checks the key and the webhook, clears a stale "partner doesn't
+   * support" left by the old read, keeps the status last written from here.
+   */
+  const syncPartnerCalling = async (channel: WhatsAppChannelDoc): Promise<WhatsAppChannelDoc> => {
+    const now = nowOf(ctx);
+    const calling = callingOf(channel);
+    const reason = callingUnavailableReason(channel);
+    const problems: string[] = [];
+    const pinnacle = ctx.pinnacle;
+    if (!pinnacle) {
+      problems.push("Managed numbers aren't set up on this server");
+    } else {
+      let key: string | null = null;
+      try {
+        ({ token: key } = await deps.token(channel._id));
+      } catch {
+        problems.push('The Pinnacle API key of this number is not usable');
+      }
+      if (key) {
+        try {
+          await pinnacle.getUserDetails(key);
+        } catch (err) {
+          const raw = err instanceof AppError && isMetaApiError(err.cause) ? err.cause : err;
+          problems.push(
+            isMetaApiError(raw) && raw.tokenInvalid
+              ? 'Pinnacle refused the API key'
+              : `Pinnacle did not answer: ${partnerMessageOf(err) ?? 'no answer'}`,
+          );
+        }
+        try {
+          const hook = await pinnacle.getWebhook(key, channel.phoneNumberId ?? '');
+          if (hook?.url !== pinnacleWebhookUrl(ctx.env, channel._id)) {
+            problems.push('The Pinnacle webhook does not point to us — Reset webhook');
+          }
+        } catch (err) {
+          problems.push(`Pinnacle webhook not readable: ${partnerMessageOf(err) ?? 'no answer'}`);
+        }
+      }
+    }
+    return save(channel._id, {
+      'calling.status': reason
+        ? 'unavailable'
+        : calling.status === 'unavailable'
+          ? 'disabled'
+          : calling.status,
+      'calling.unavailableReason': reason,
+      'calling.syncedAt': now,
+      'calling.settingsSource': 'partner_write',
+      'calling.lastError': problems.length ? maskPartnerText(problems.join('; ')) : null,
+    });
+  };
 
   /**
    * PMC (D14): Meta refused the token of a managed number's calls → Meta calling `error`,
@@ -201,6 +310,8 @@ export const createCallingSettings = (deps: CallingDeps) => {
     channel: WhatsAppChannelDoc,
     options: { throwOnError?: boolean } = {},
   ): Promise<WhatsAppChannelDoc> => {
+    // WPC D2: Pinnacle has no GET settings — never read them, never mark "unsupported" here
+    if (callingViaOf(channel) === 'pinnacle') return syncPartnerCalling(channel);
     const now = nowOf(ctx);
     const calling = callingOf(channel);
     const unavailableReason = callingUnavailableReason(channel);
@@ -259,6 +370,7 @@ export const createCallingSettings = (deps: CallingDeps) => {
       'calling.callbackPermission': meta.callbackPermissionStatus === 'ENABLED',
       'calling.restrictions': mergeRestrictions(meta),
       'calling.syncedAt': now,
+      'calling.settingsSource': 'meta_read',
       'calling.lastError': null,
     });
   };
@@ -384,7 +496,10 @@ export const createCallingSettings = (deps: CallingDeps) => {
         ]);
       }
     }
-    const forMeta = metaUpdate(calling, patch);
+    const partner = callingViaOf(channel) === 'pinnacle';
+    const changed = metaUpdate(calling, patch);
+    // WPC D3: Pinnacle gets the whole `calling` object on every write
+    const forMeta = changed && partner ? partnerBody(calling, patch) : changed;
     if (forMeta) {
       const { token, api } = await callApi(channel._id);
       try {
@@ -393,10 +508,26 @@ export const createCallingSettings = (deps: CallingDeps) => {
         );
       } catch (err) {
         const via = callingViaOf(channel);
-        // PN (D15): the partner can't do calling for this managed number
+        // PN (D15) / WPC D4: the partner refused calling for this number (404 / unsupported)
         if (via === 'pinnacle' && isPartnerCallingUnsupported(err)) {
-          await markPartnerUnsupported(channel);
-          throw new AppError('WA_PROVIDER_UNSUPPORTED');
+          const message = partnerMessageOf(err);
+          await markPartnerUnsupported(channel, message);
+          throw new AppError(
+            'WA_PROVIDER_UNSUPPORTED',
+            undefined,
+            message ? [{ path: 'calling', message }] : undefined,
+          );
+        }
+        // WPC D10: Pinnacle answered `status: failed` — show its words, keep our row
+        if (via === 'pinnacle' && isPartnerRefusal(err)) {
+          const message = partnerMessageOf(err) ?? 'Pinnacle refused the change';
+          await WhatsAppChannelModel.updateOne(
+            { _id: channel._id },
+            { $set: { 'calling.lastError': maskPartnerText(`Pinnacle: ${message}`) } },
+          );
+          throw new AppError('WA_PARTNER_CALLING_FAILED', undefined, [
+            { path: 'calling', message },
+          ]);
         }
         // PMC (D14): Meta no longer accepts the token of this managed number's calls
         if (via === 'meta_direct' && isMetaTokenInvalid(err)) {
@@ -431,8 +562,13 @@ export const createCallingSettings = (deps: CallingDeps) => {
         : null;
     }
     if (forMeta) set['calling.lastError'] = null;
+    if (forMeta && partner) {
+      set['calling.syncedAt'] = now;
+      set['calling.settingsSource'] = 'partner_write';
+    }
     let updated = await save(channel._id, set);
-    if (forMeta) {
+    // WPC D2: no read-back on Pinnacle (it has no GET) — the `success` answer is the truth
+    if (forMeta && !partner) {
       // WhatsApp may answer success and not apply it: store what it reports and compare
       updated = await syncCalling(updated, { throwOnError: true });
       const notApplied = readBackMismatch(forMeta, callingOf(updated), unavailableReason !== null);
@@ -557,8 +693,46 @@ export const createCallingSettings = (deps: CallingDeps) => {
   };
 
   /** `account_settings_update`: Meta changed the call settings → read them again. */
-  const onSettingsWebhook = async (channel: WhatsAppChannelDoc): Promise<void> => {
-    await syncCalling(channel);
+  const onSettingsWebhook = async (channel: WhatsAppChannelDoc, value?: unknown): Promise<void> => {
+    if (callingViaOf(channel) !== 'pinnacle') {
+      await syncCalling(channel);
+      return;
+    }
+    // WPC D2: the relayed `account_settings_update` carries the calling block — apply it
+    const parsed = settingsWebhookSchema.safeParse(value);
+    const block = parsed.success ? parsed.data.phone_number_settings.calling : null;
+    if (!block) {
+      await syncPartnerCalling(channel);
+      return;
+    }
+    const meta = toCallingSettings(block);
+    const calling = callingOf(channel);
+    const reason = callingUnavailableReason(channel);
+    const hours: CallHours = meta.callHours
+      ? {
+          enabled: meta.callHours.status === 'ENABLED',
+          timezone: meta.callHours.timezoneId,
+          weekly: meta.callHours.weekly,
+          holidays: meta.callHours.holidays,
+        }
+      : calling.callHours;
+    await save(channel._id, {
+      'calling.status': ourStatus(meta.status, reason !== null, calling.status),
+      'calling.unavailableReason': reason,
+      ...(meta.callIconVisibility
+        ? {
+            'calling.callIconVisibility':
+              meta.callIconVisibility === 'DISABLE_ALL' ? 'DISABLE_ALL' : 'DEFAULT',
+          }
+        : {}),
+      'calling.callHours': callHoursProblems(hours).length ? calling.callHours : hours,
+      ...(meta.callbackPermissionStatus
+        ? { 'calling.callbackPermission': meta.callbackPermissionStatus === 'ENABLED' }
+        : {}),
+      ...(meta.restrictions.length ? { 'calling.restrictions': mergeRestrictions(meta) } : {}),
+      'calling.syncedAt': nowOf(ctx),
+      'calling.settingsSource': 'partner_write',
+    });
   };
 
   /** Daily job (04:20 IST): every connected number that may call. */

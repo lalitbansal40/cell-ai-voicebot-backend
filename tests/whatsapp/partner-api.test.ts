@@ -84,9 +84,28 @@ describe('partner API catalogue (PIN-T1)', () => {
     for (const e of PARTNER_API_ENDPOINTS) {
       expect(e.id && e.group && e.path && e.summary, e.id).toBeTruthy();
       if (e.tryIt) expect(e.method, e.id).toBe('GET');
-      if (e.group === 'Calling') expect(e.supported, e.id).toBe(false);
+      // WPC: calls run over the partner's Voice Wrapper API — documented, never Try it
+      if (e.group === 'Calling') {
+        expect(e.supported, e.id).toBe(true);
+        expect(e.tryIt, e.id).toBe(false);
+        expect(JSON.stringify(e), e.id).not.toMatch(/doesn.t carry|unsupported/i);
+      }
       expect(JSON.stringify(e), e.id).not.toMatch(/\d{12,}|pin_(test|live)_/);
     }
+  });
+
+  it('the calling group lists every Voice Wrapper action (WPC)', () => {
+    const calling = PARTNER_API_ENDPOINTS.filter((e) => e.group === 'Calling').map((e) => e.id);
+    expect(calling).toEqual([
+      'calling.connect',
+      'calling.pre_accept',
+      'calling.accept',
+      'calling.reject',
+      'calling.terminate',
+      'calling.settings_enable',
+      'calling.settings_disable',
+      'calling.permissions',
+    ]);
   });
 
   it('masks phone-like numbers and drops key fields', () => {

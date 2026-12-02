@@ -8947,7 +8947,12 @@
             }
           },
           "syncedAt": { "type": ["string", "null"] },
-          "lastError": { "type": ["string", "null"] }
+          "lastError": { "type": ["string", "null"] },
+          "settingsSource": {
+            "type": ["string", "null"],
+            "enum": ["meta_read", "partner_write", null],
+            "description": "WPC: `partner_write` = a managed number — Pinnacle cannot report call settings, so these are the values last set here"
+          }
         },
         "required": [
           "channelId",
@@ -8963,7 +8968,8 @@
           "permissionRequestBody",
           "restrictions",
           "syncedAt",
-          "lastError"
+          "lastError",
+          "settingsSource"
         ]
       },
       "WhatsAppCallPermission": {
@@ -9033,9 +9039,10 @@
                   "type": "string",
                   "enum": ["token", "phone", "settings", "webhook", "send", "permission"]
                 },
-                "ok": { "type": "boolean" },
+                "ok": { "type": ["boolean", "null"], "description": "`null` = information only" },
                 "detail": { "type": "string" },
-                "metaCode": { "type": ["number", "null"] }
+                "metaCode": { "type": ["number", "null"] },
+                "httpStatus": { "type": ["number", "null"] }
               },
               "required": ["key", "ok", "detail", "metaCode"]
             }
@@ -9065,7 +9072,8 @@
                     "last_calls_webhook",
                     "media",
                     "prices",
-                    "meta_direct"
+                    "meta_direct",
+                    "partner_calling"
                   ]
                 },
                 "ok": { "type": ["boolean", "null"], "description": "null = could not tell" },

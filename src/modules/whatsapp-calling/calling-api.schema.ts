@@ -92,6 +92,10 @@ export const CallingSettingsSchema = registry.register(
     ),
     syncedAt: z.string().nullable(),
     lastError: z.string().nullable(),
+    settingsSource: z.enum(['meta_read', 'partner_write']).nullable().openapi({
+      description:
+        'WPC: `partner_write` = a managed number — Pinnacle cannot report call settings, so these are the values last set here',
+    }),
   }),
 );
 
@@ -142,9 +146,10 @@ export const CallingDiagnoseSchema = registry.register(
     steps: z.array(
       z.object({
         key: z.enum(['token', 'phone', 'settings', 'webhook', 'send', 'permission']),
-        ok: z.boolean(),
+        ok: z.boolean().nullable().openapi({ description: '`null` = information only' }),
         detail: z.string(),
         metaCode: z.number().nullable(),
+        httpStatus: z.number().nullable().optional(),
       }),
     ),
   }),

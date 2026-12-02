@@ -122,3 +122,17 @@ export const isPartnerCallingUnsupported = (err: unknown): boolean => {
     (raw.type === PROVIDER_ERROR_TYPES.error && raw.status === 404)
   );
 };
+
+/**
+ * WPC D10: the partner answered a calling write with its own refusal (`status: failed`,
+ * not a missing path, not the key, not the balance). Works on the raw or the mapped error.
+ */
+export const isPartnerRefusal = (err: unknown): boolean => {
+  const raw = err instanceof AppError && isMetaApiError(err.cause) ? err.cause : err;
+  return (
+    isMetaApiError(raw) &&
+    raw.type === PROVIDER_ERROR_TYPES.error &&
+    !raw.tokenInvalid &&
+    raw.status !== 404
+  );
+};

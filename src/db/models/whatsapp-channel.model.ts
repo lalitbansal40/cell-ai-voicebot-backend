@@ -229,6 +229,11 @@ export interface WaCalling {
   restrictions: WaCallingRestriction[];
   syncedAt: Date | null;
   lastError: string | null;
+  /**
+   * WPC: where the stored settings come from — `meta_read` (read back from Meta's GET) or
+   * `partner_write` (a managed number: Pinnacle has no GET, so the last write we made).
+   */
+  settingsSource?: 'meta_read' | 'partner_write' | null;
   /** Last `calls` webhook for this number (Phase 18B readiness: the path works end to end). */
   lastCallsWebhookAt?: Date | null;
 }
@@ -522,6 +527,7 @@ const callingSchema = new Schema<WaCalling>(
     },
     syncedAt: { type: Date, default: null },
     lastError: { type: String, default: null, maxlength: 300 },
+    settingsSource: { type: String, enum: ['meta_read', 'partner_write', null], default: null },
     lastCallsWebhookAt: { type: Date, default: null },
   },
   { _id: false },
