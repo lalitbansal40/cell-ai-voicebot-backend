@@ -182,12 +182,17 @@ export const partnerBody = (
     status: status === 'enabled' ? 'ENABLED' : 'DISABLED',
     callIconVisibility: patch.callIconVisibility ?? calling.callIconVisibility,
     ...(countries.length ? { iconCountries: [...new Set(countries)] } : {}),
-    callHours: {
-      status: hours.enabled ? 'ENABLED' : 'DISABLED',
-      timezoneId: hours.timezone,
-      weekly: hours.weekly,
-      holidays: hours.holidays,
-    },
+    // hours off with no time slot: nothing to send (Meta refuses an empty weekly list)
+    ...(hours.enabled || hours.weekly.length
+      ? {
+          callHours: {
+            status: hours.enabled ? 'ENABLED' : 'DISABLED',
+            timezoneId: hours.timezone,
+            weekly: hours.weekly,
+            holidays: hours.holidays,
+          },
+        }
+      : {}),
     callbackPermissionStatus:
       (patch.callbackPermission ?? calling.callbackPermission) ? 'ENABLED' : 'DISABLED',
   };
@@ -528,6 +533,20 @@ export const createCallingSettings = (deps: CallingDeps) => {
           throw new AppError('WA_PARTNER_CALLING_FAILED', undefined, [
             { path: 'calling', message },
           ]);
+        }
+        // WPC: Meta's own error relayed by Pinnacle — keep its words on the number too
+        if (via === 'pinnacle') {
+          const message = partnerMessageOf(err);
+          if (message) {
+            await WhatsAppChannelModel.updateOne(
+              { _id: channel._id },
+              {
+                $set: {
+                  'calling.lastError': maskPartnerText(`WhatsApp (via Pinnacle): ${message}`),
+                },
+              },
+            );
+          }
         }
         // PMC (D14): Meta no longer accepts the token of this managed number's calls
         if (via === 'meta_direct' && isMetaTokenInvalid(err)) {

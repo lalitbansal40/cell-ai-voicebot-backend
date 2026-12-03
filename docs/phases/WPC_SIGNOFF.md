@@ -47,6 +47,14 @@ No env change (`PINNACLE_VOICE_BASE_URL` stays unset = the message host `https:/
 - Client repo (Cell24x7/cell-ai-voicebot, `cell-ai-voicebot-phase13`): commit `62d7ecc`, tag **`release-20261203-d88286c`** (dry run first, no force push).
 - Client team: pull + rebuild + the usual deploy steps. **`PINNACLE_VOICE_BASE_URL` must be unset or `https://partnersv1.pinbot.ai`** (never the document's test load balancer). No other env change, no migration.
 
+## Live follow-up 1 (3 Dec 2026)
+
+Turning calling on answered "Meta returned an error." The panel hid Meta's words. Fixes:
+
+- the settings write leaves out call hours that are off with no time slot (Pinnacle's doc always shows weekly hours; Meta refuses an empty list);
+- Meta's error relayed by Pinnacle is stored on the number (`calling.lastError`) and the calling card shows Meta's code + message;
+- Read again also refreshes the readiness checklist.
+
 ## Live check (owner present, after the client deploys)
 
 | #   | Step                                                                   | Expected                                                                 | Result |

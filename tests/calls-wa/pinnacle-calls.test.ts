@@ -6,7 +6,7 @@ import { Redis } from 'ioredis';
 import { Types } from 'mongoose';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { FAKE_PINNACLE_KEY_PREFIXES, providerUnsupported } from '../../src/core/meta';
+import { FAKE_PINNACLE_KEY_PREFIXES, graphError, providerUnsupported } from '../../src/core/meta';
 import { partnerFailed, partnerNotFound } from '../../src/core/meta/fake-pinnacle';
 import { FakeTts } from '../../src/core/voice/providers';
 import { TtsCache } from '../../src/core/voice/tts-cache';
@@ -435,10 +435,10 @@ describe('calls via Pinnacle — settings, readiness, calls (WPC)', () => {
     await lockedByOldRead();
     const view = await turnOn();
     expect(view).toMatchObject({ status: 'enabled', settingsSource: 'partner_write' });
+    // call hours off with no time slot are not sent (Meta refuses an empty weekly list)
     expect(world.w.pinnacle.settingsWrites.at(-1)?.calling).toEqual({
       status: 'ENABLED',
       callIconVisibility: 'DEFAULT',
-      callHours: { status: 'DISABLED', timezoneId: 'Asia/Kolkata', weekly: [], holidays: [] },
       callbackPermissionStatus: 'DISABLED',
     });
     expect(pinOps()).not.toContain('getPhoneSettings');
@@ -497,6 +497,43 @@ describe('calls via Pinnacle — settings, readiness, calls (WPC)', () => {
       lastError: expect.stringContaining('Voice API not found') as string,
     });
     expect((await runtime.settings.syncNow(accountId(), channelId())).status).toBe('disabled');
+  });
+
+  it("Meta's own error relayed by Pinnacle: mapped as usual, its words kept on the number", async () => {
+    await lockedByOldRead();
+    await runtime.settings.syncNow(accountId(), channelId());
+    world.w.pinnacle.failNext(
+      'updateCallingSettings',
+      graphError(400, {
+        error: { code: 100, type: 'OAuthException', message: 'Invalid parameter call_hours' },
+      }),
+    );
+    const err = (await runtime.settings
+      .updateCalling(ownerActor(), accountId(), channelId(), { status: 'enabled' })
+      .catch((e: unknown) => e)) as { code: string };
+    expect(err.code).toBe('META_API_ERROR');
+    expect(await row()).toMatchObject({
+      status: 'disabled',
+      lastError: expect.stringContaining('Invalid parameter call_hours') as string,
+    });
+  });
+
+  it('call hours with time slots go in every write (the whole calling object)', async () => {
+    await lockedByOldRead();
+    await turnOn();
+    const weekly = [{ day: 'MONDAY' as const, open: '0900', close: '1800' }];
+    await runtime.settings.updateCalling(ownerActor(), accountId(), channelId(), {
+      callHours: { enabled: true, timezone: 'Asia/Kolkata', weekly, holidays: [] },
+    });
+    await runtime.settings.updateCalling(ownerActor(), accountId(), channelId(), {
+      callbackPermission: true,
+    });
+    expect(world.w.pinnacle.settingsWrites.at(-1)?.calling).toEqual({
+      status: 'ENABLED',
+      callIconVisibility: 'DEFAULT',
+      callHours: { status: 'ENABLED', timezoneId: 'Asia/Kolkata', weekly, holidays: [] },
+      callbackPermissionStatus: 'ENABLED',
+    });
   });
 
   it('Read again with the webhook pointing elsewhere: says so, keeps the status', async () => {
