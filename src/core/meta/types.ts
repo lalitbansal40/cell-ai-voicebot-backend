@@ -455,6 +455,8 @@ export interface MetaClient {
     phoneNumberId: string,
     waCallId: string,
     sdpAnswer: string,
+    /** WCE: the caller's WhatsApp id — Pinnacle requires `to`; Meta's Graph never gets it. */
+    to?: string | null,
   ): Promise<void>;
   acceptCall(
     token: string,
@@ -462,6 +464,8 @@ export interface MetaClient {
     waCallId: string,
     sdpAnswer: string,
     bizOpaque?: string | null,
+    /** WCE: the caller's WhatsApp id — Pinnacle requires `to`; Meta's Graph never gets it. */
+    to?: string | null,
   ): Promise<void>;
   rejectCall(token: string, phoneNumberId: string, waCallId: string): Promise<void>;
   terminateCall(token: string, phoneNumberId: string, waCallId: string): Promise<void>;

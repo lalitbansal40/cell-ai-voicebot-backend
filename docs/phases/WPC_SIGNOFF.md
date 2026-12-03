@@ -63,6 +63,8 @@ Fix: `metaCalling.mode = 'events'` — Number details → **Call events Meta se 
 
 Live: Number details → Calls on this number → **Call events Meta se lo** → same WABA / number (or a System User token) → all 4 steps ✅ → call the number → card → Accept.
 
+Live result: the card appeared (events from Meta ✅); **Accept** failed — Pinnacle: "Field 'to' is required when action is connect/pre_accept/accept". Fix: `pre_accept` / `accept` to Pinnacle carry the caller's `to` (doc §2.6–2.7 samples have it); Graph unchanged. Tests: Pinnacle client (body has `to`, Graph has none), fake Pinnacle refuses without `to`.
+
 ## Live check (owner present, after the client deploys)
 
 | #   | Step                                                                   | Expected                                                                 | Result |

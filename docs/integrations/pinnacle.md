@@ -151,15 +151,15 @@ Open question for Pinnacle: when a WABA is subscribed to both apps, Pinnacle mus
 
 A managed number's WhatsApp calls (incoming and outgoing, team and AI) run over Pinnacle's **WhatsApp Voice Wrapper API** with the number's API key — the default, no Meta App Review needed. [ADR 0055](../adr/0055-calls-via-pinnacle.md).
 
-| Action                                 | Request (host `PINNACLE_VOICE_BASE_URL` = `PINNACLE_BASE_URL`, `/v3`, header `apikey`) | Doc §    |
-| -------------------------------------- | -------------------------------------------------------------------------------------- | -------- |
-| Start a call                           | `POST /{phone_number_id}/calls` `action: connect`, `session { sdp_type: offer, sdp }`  | 2.9      |
-| Pre-accept / accept an incoming call   | `POST /{phone_number_id}/calls` `action: pre_accept` / `accept`, `session` (answer)    | 2.6–2.7  |
-| Reject                                 | `POST /{phone_number_id}/calls` `action: reject` (assumed — not in the doc)            | —        |
-| End                                    | `POST /{phone_number_id}/calls` `action: terminate`                                    | 2.8      |
-| Turn calling on / off, hours, callback | `POST /{phone_number_id}/settings` with the **whole** `calling` object                 | 3.1, 3.3 |
-| A customer's call permission           | `GET /{phone_number_id}/call_permissions?user_wa_id=…`                                 | 3.2      |
-| Permission request / call button       | normal `/messages` and `/message_templates` (relayed as for any message)               | 1–2.5    |
+| Action                                 | Request (host `PINNACLE_VOICE_BASE_URL` = `PINNACLE_BASE_URL`, `/v3`, header `apikey`)                     | Doc §    |
+| -------------------------------------- | ---------------------------------------------------------------------------------------------------------- | -------- |
+| Start a call                           | `POST /{phone_number_id}/calls` `action: connect`, `session { sdp_type: offer, sdp }`                      | 2.9      |
+| Pre-accept / accept an incoming call   | `POST /{phone_number_id}/calls` `action: pre_accept` / `accept`, **`to` (the caller)**, `session` (answer) | 2.6–2.7  |
+| Reject                                 | `POST /{phone_number_id}/calls` `action: reject` (assumed — not in the doc)                                | —        |
+| End                                    | `POST /{phone_number_id}/calls` `action: terminate`                                                        | 2.8      |
+| Turn calling on / off, hours, callback | `POST /{phone_number_id}/settings` with the **whole** `calling` object                                     | 3.1, 3.3 |
+| A customer's call permission           | `GET /{phone_number_id}/call_permissions?user_wa_id=…`                                                     | 3.2      |
+| Permission request / call button       | normal `/messages` and `/message_templates` (relayed as for any message)                                   | 1–2.5    |
 
 - **Settings are write-only.** Pinnacle has no `GET /settings`, so our panel shows the values **last set from here** ("Set from here …"). Every write sends the whole `calling` object (status, icon, call hours with time zone, callback permission). Hours set in Pinnacle's panel are overwritten by ours. A relayed `account_settings_update` updates our row.
 - **Read again** checks the key (`getuserdetails`) and our webhook (`getwebhook`), and clears an old "partner doesn't support" mark — it never reads settings.

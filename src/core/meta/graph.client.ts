@@ -88,6 +88,11 @@ export interface GraphMetaClientOptions extends GraphTransportOptions {
   systemUserToken?: string | undefined;
   /** Extra media hosts allowed for downloads (exact host — tests' local stub only). */
   mediaHosts?: readonly string[];
+  /**
+   * WCE: send the caller's `to` on `pre_accept` / `accept` (Pinnacle's Voice Wrapper
+   * requires it; Meta's Graph doesn't take it).
+   */
+  callActionTo?: boolean;
 }
 
 /** PN: how a Graph-compatible API is reached (Meta, or the Pinnacle relay). */
@@ -876,14 +881,16 @@ export const createGraphMetaClient = (options: GraphMetaClientOptions): MetaClie
       return { waCallId: raw.calls[0]?.id ?? '' };
     },
 
-    async preAcceptCall(token, phoneNumberId, waCallId, sdpAnswer) {
+    async preAcceptCall(token, phoneNumberId, waCallId, sdpAnswer, to) {
       await callAction(token, phoneNumberId, 'pre_accept', waCallId, {
+        ...(options.callActionTo && to ? { to } : {}),
         session: { sdp_type: 'answer', sdp: sdpAnswer },
       });
     },
 
-    async acceptCall(token, phoneNumberId, waCallId, sdpAnswer, bizOpaque) {
+    async acceptCall(token, phoneNumberId, waCallId, sdpAnswer, bizOpaque, to) {
       await callAction(token, phoneNumberId, 'accept', waCallId, {
+        ...(options.callActionTo && to ? { to } : {}),
         session: { sdp_type: 'answer', sdp: sdpAnswer },
         ...(bizOpaque ? { biz_opaque_callback_data: bizOpaque } : {}),
       });

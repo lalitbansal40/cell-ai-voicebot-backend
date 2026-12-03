@@ -6,6 +6,10 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ### Fixed
 
+- **Accept of an incoming call over Pinnacle (WCE follow-up)** — 2026-12-03
+  - Pinnacle refused `accept` with "Field 'to' is required when action is connect/pre_accept/accept".
+  - `pre_accept` / `accept` on Pinnacle's Voice Wrapper now carry the caller's `to` (WhatsApp id, else BSUID); Meta's Graph requests are unchanged. The fake Pinnacle refuses them without `to`, like the real one.
+
 - **Incoming WhatsApp calls on a managed number: call events from Meta (WCE)** — 2026-12-03
   - Pinnacle doesn't relay `calls` webhooks: an incoming call rang the phone but no card appeared.
   - New `metaCalling.mode: events` (`POST /whatsapp/channels/{id}/meta-calling` `{ …, mode: "events" }`): our Meta app receives the number's call events; every call action, the call settings and call permissions stay on Pinnacle's API.

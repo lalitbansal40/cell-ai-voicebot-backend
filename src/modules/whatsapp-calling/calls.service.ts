@@ -121,6 +121,8 @@ interface LiveCall {
   callId: string;
   accountId: string;
   waCallId: string | null;
+  /** WCE: an incoming call's caller (WhatsApp id or BSUID) — Pinnacle's `to` on pre_accept / accept. */
+  callerWaId: string | null;
   channel: WhatsAppChannelDoc;
   contactId: Types.ObjectId;
   conversationId: Types.ObjectId;
@@ -916,6 +918,7 @@ export const createWhatsAppCalls = (deps: WhatsAppCallsDeps) => {
       callId: callId.toString(),
       accountId: actor.accountId.toString(),
       waCallId: null,
+      callerWaId: null,
       channel,
       contactId: contact._id,
       conversationId: conversation._id,
@@ -1314,6 +1317,7 @@ export const createWhatsAppCalls = (deps: WhatsAppCallsDeps) => {
         call.waCallId,
         call.answerSdp,
         call.callId,
+        call.callerWaId,
       );
     } catch (err) {
       await noteProviderError(ctx, call.channel._id, err);
@@ -1588,6 +1592,7 @@ export const createWhatsAppCalls = (deps: WhatsAppCallsDeps) => {
       callId: doc._id.toString(),
       accountId: channel.accountId.toString(),
       waCallId: event.id,
+      callerWaId: phone || bsuid,
       channel,
       contactId: contact._id,
       conversationId: conversation._id,
@@ -1753,7 +1758,13 @@ export const createWhatsAppCalls = (deps: WhatsAppCallsDeps) => {
       const { token, api } = await callApi(channel._id);
       if (call.terminated || call.session.ended) return;
       try {
-        await api.preAcceptCall(token, channel.phoneNumberId ?? '', event.id, call.answerSdp);
+        await api.preAcceptCall(
+          token,
+          channel.phoneNumberId ?? '',
+          event.id,
+          call.answerSdp,
+          call.callerWaId,
+        );
       } catch (err) {
         await noteProviderError(ctx, channel._id, err);
         await storeMetaFailure(channel, call.callId, 'calls.pre_accept', err);

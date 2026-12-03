@@ -264,6 +264,33 @@ describe('Pinnacle client — Voice Wrapper calling (WPC)', () => {
     expect(stub.requests).toHaveLength(1);
   });
 
+  it("pre_accept / accept carry the caller's `to` (the Voice Wrapper requires it); Meta's Graph never gets it", async () => {
+    const c = client();
+    stub.next(json(200, { success: true }));
+    await c.preAcceptCall(KEY, PHONE, 'wacid.1', 'v=0 a', '919000000001');
+    expect(JSON.parse(last().body)).toMatchObject({
+      action: 'pre_accept',
+      to: '919000000001',
+      call_id: 'wacid.1',
+    });
+    stub.next(json(200, { success: true }));
+    await c.acceptCall(KEY, PHONE, 'wacid.1', 'v=0 a', 'opaque', '919000000001');
+    expect(JSON.parse(last().body)).toMatchObject({
+      action: 'accept',
+      to: '919000000001',
+      biz_opaque_callback_data: 'opaque',
+    });
+    const graph = createGraphMetaClient({
+      appId: '1',
+      appSecret: 'x'.repeat(32),
+      graphVersion: 'v26.0',
+      baseUrl: `${stub.url}/graph`,
+    });
+    stub.next(json(200, { success: true }));
+    await graph.acceptCall('tok', PHONE, 'wacid.1', 'v=0 a', null, '919000000001');
+    expect(JSON.parse(last().body)).not.toHaveProperty('to');
+  });
+
   it('a call action the partner refuses keeps its message; balance low is recognised', async () => {
     const c = client();
     stub.next(failed('Call not allowed for this number'));

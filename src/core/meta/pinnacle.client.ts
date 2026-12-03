@@ -217,6 +217,8 @@ export const createPinnacleClient = (options: PinnacleClientOptions): PinnacleCl
     appId: '',
     appSecret: '',
     baseUrl: voiceBaseUrl,
+    // WCE: the Voice Wrapper refuses pre_accept / accept without the caller's `to`
+    callActionTo: true,
   });
   const { bearer, streamMedia } = createGraphTransport({ ...common, baseUrl });
 
@@ -314,10 +316,10 @@ export const createPinnacleClient = (options: PinnacleClientOptions): PinnacleCl
 
     // ── calls: the WhatsApp Voice wrapper host ──
     startCall: (key, phoneNumberId, call) => voice.startCall(key, phoneNumberId, call),
-    preAcceptCall: (key, phoneNumberId, waCallId, sdp) =>
-      voice.preAcceptCall(key, phoneNumberId, waCallId, sdp),
-    acceptCall: (key, phoneNumberId, waCallId, sdp, bizOpaque) =>
-      voice.acceptCall(key, phoneNumberId, waCallId, sdp, bizOpaque),
+    preAcceptCall: (key, phoneNumberId, waCallId, sdp, to) =>
+      voice.preAcceptCall(key, phoneNumberId, waCallId, sdp, to),
+    acceptCall: (key, phoneNumberId, waCallId, sdp, bizOpaque, to) =>
+      voice.acceptCall(key, phoneNumberId, waCallId, sdp, bizOpaque, to),
     rejectCall: (key, phoneNumberId, waCallId) => voice.rejectCall(key, phoneNumberId, waCallId),
     terminateCall: (key, phoneNumberId, waCallId) =>
       voice.terminateCall(key, phoneNumberId, waCallId),

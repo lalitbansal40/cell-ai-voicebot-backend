@@ -121,6 +121,13 @@ export const createFakePinnacleClient = (
       return fn.call(meta, token, ...(target === undefined ? [] : [target]), ...rest);
     };
 
+  const missingTo = (op: 'preAcceptCall' | 'acceptCall', target: string) => {
+    track(op, target);
+    return Promise.reject(
+      partnerFailed("Field 'to' is required when action is connect/pre_accept/accept"),
+    );
+  };
+
   const unsupported = Object.fromEntries(
     PINNACLE_UNSUPPORTED.map((name) => [
       name,
@@ -154,8 +161,11 @@ export const createFakePinnacleClient = (
     editTemplate: relay('editTemplate'),
     deleteTemplate: relay('deleteTemplate'),
     startCall: relay('startCall', true),
-    preAcceptCall: relay('preAcceptCall'),
-    acceptCall: relay('acceptCall'),
+    // WCE: like the real Voice Wrapper — pre_accept / accept need the caller's `to`
+    preAcceptCall: (...args: Parameters<MetaClient['preAcceptCall']>) =>
+      args[4] ? relay('preAcceptCall')(...args) : missingTo('preAcceptCall', args[1]),
+    acceptCall: (...args: Parameters<MetaClient['acceptCall']>) =>
+      args[5] ? relay('acceptCall')(...args) : missingTo('acceptCall', args[1]),
     rejectCall: relay('rejectCall'),
     terminateCall: relay('terminateCall'),
     // WPC D2: like the real Voice Wrapper API — settings can be written, not read
