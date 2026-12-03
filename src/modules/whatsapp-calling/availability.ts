@@ -23,7 +23,11 @@ export const callingUnavailableReason = (
 ): WaCallingUnavailableReason | null => {
   if (channel.mode === 'coexistence' || channel.isOnBizApp) return 'coexistence';
   // PMC (D14): the Meta token for a managed number's calls stopped working
-  if (channel.provider === 'pinnacle' && channel.metaCalling?.status === 'error') {
+  if (
+    channel.provider === 'pinnacle' &&
+    channel.metaCalling?.status === 'error' &&
+    channel.metaCalling.mode !== 'events'
+  ) {
     return 'meta_calling_broken';
   }
   if (channel.platformType && channel.platformType.toUpperCase() !== 'CLOUD_API') {

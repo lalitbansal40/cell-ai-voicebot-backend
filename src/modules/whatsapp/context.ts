@@ -58,11 +58,17 @@ export const isPinnacle = (channel: Pick<WhatsAppChannelDoc, 'provider'>): boole
  */
 export type CallingVia = 'meta' | 'pinnacle' | 'meta_direct';
 
+/** WCE: our Meta app only receives the number's call events; actions stay on Pinnacle. */
+export const metaEventsOnly = (channel: Pick<WhatsAppChannelDoc, 'metaCalling'>): boolean =>
+  channel.metaCalling?.mode === 'events';
+
 export const callingViaOf = (
   channel: Pick<WhatsAppChannelDoc, 'provider' | 'metaCalling'>,
 ): CallingVia => {
   if (!isPinnacle(channel)) return 'meta';
-  return channel.metaCalling?.status === 'on' ? 'meta_direct' : 'pinnacle';
+  return channel.metaCalling?.status === 'on' && !metaEventsOnly(channel)
+    ? 'meta_direct'
+    : 'pinnacle';
 };
 
 /**
@@ -76,7 +82,7 @@ export const callingClientFor = (
   channel: Pick<WhatsAppChannelDoc, 'provider' | 'metaCalling'>,
   channelToken: string,
 ): { api: MetaClient; token: string; via: CallingVia } => {
-  if (isPinnacle(channel) && channel.metaCalling?.status === 'error') {
+  if (isPinnacle(channel) && channel.metaCalling?.status === 'error' && !metaEventsOnly(channel)) {
     throw new AppError('WA_META_CALLING_BROKEN');
   }
   const via = callingViaOf(channel);

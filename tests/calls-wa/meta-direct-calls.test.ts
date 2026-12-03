@@ -395,3 +395,83 @@ describe('calls of a managed number over Meta Graph (PMC-T9)', () => {
     );
   });
 });
+
+describe('call events from Meta, call actions via Pinnacle (WCE)', () => {
+  const eventsOnly = async () => {
+    await managed();
+    await WhatsAppChannelModel.updateOne(
+      { _id: state.channel._id },
+      { $set: { 'metaCalling.mode': 'events' } },
+    );
+    state.channel = (await WhatsAppChannelModel.findById(state.channel._id)
+      .select('+tokenSealed')
+      .lean<WhatsAppChannelDoc>())!;
+    resetManagedNumbersCache();
+  };
+
+  it("incoming AI call: Meta's `calls` event kept, pre_accept / accept through Pinnacle's API", async () => {
+    await eventsOnly();
+    await aiRoute('ai');
+    const call = await incoming();
+    await vi.waitFor(() => expect(currentIo).not.toBeNull(), { timeout: 10_000 });
+    expect(partnerCallOps()).toEqual(expect.arrayContaining(['preAcceptCall', 'acceptCall']));
+    // (the fake Pinnacle relays them to the fake Meta, like the real one)
+    expect(
+      await MetaWebhookEventModel.countDocuments({
+        field: 'calls',
+        source: 'meta',
+        phoneNumberId: state.channel.phoneNumberId,
+      }),
+    ).toBeGreaterThanOrEqual(1);
+    expect(
+      await MetaWebhookEventModel.countDocuments({
+        field: 'calls',
+        source: 'pinnacle',
+        phoneNumberId: state.channel.phoneNumberId,
+      }),
+    ).toBe(0);
+    await world.w.fake.userHangup(call.waCallId);
+    expect((await ended(call.id)).status).toBe('completed');
+  });
+
+  it('incoming call with the team route rings the team (event from Meta)', async () => {
+    await eventsOnly();
+    await WhatsAppChannelModel.updateOne(
+      { _id: state.channel._id },
+      { $set: { 'calling.inbound.route': 'team' } },
+    );
+    online = [users.agent.user._id.toString()];
+    const call = await incoming();
+    await waitRing(call.id);
+    expect((await query(call.id))?.status).toBe('ringing');
+    expect(partnerCallOps()).toContain('preAcceptCall');
+    await world.w.fake.userHangup(call.waCallId);
+    await ended(call.id);
+    online = [];
+  });
+
+  it('settings and readiness: Pinnacle for actions, Meta direct item = event feed', async () => {
+    await eventsOnly();
+    await runtime.settings.updateCalling(
+      { type: 'user', id: users.owner.user._id },
+      state.acc.account._id,
+      state.channel._id.toString(),
+      { callIconVisibility: 'DISABLE_ALL' },
+    );
+    expect(pinOps()).toContain('updateCallingSettings');
+    const ch = (await WhatsAppChannelModel.findById(state.channel._id)
+      .select('+metaCalling.tokenSealed')
+      .lean<WhatsAppChannelDoc>())!;
+    const readiness = createCallingReadiness({
+      ctx: world.w.ctx,
+      token: () => Promise.resolve({ channel: ch, token: apiKey }),
+    });
+    const { items } = await readiness.read(ch);
+    expect(items.find((i) => i.key === 'calls_webhook')).toMatchObject({ ok: true });
+    expect(items.find((i) => i.key === 'partner_calling')).toMatchObject({ ok: true });
+    expect(items.find((i) => i.key === 'meta_direct')).toMatchObject({
+      ok: true,
+      detail: expect.stringContaining('Call events come from Meta direct') as string,
+    });
+  });
+});

@@ -4,6 +4,14 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ## [Unreleased]
 
+### Fixed
+
+- **Incoming WhatsApp calls on a managed number: call events from Meta (WCE)** — 2026-12-03
+  - Pinnacle doesn't relay `calls` webhooks: an incoming call rang the phone but no card appeared.
+  - New `metaCalling.mode: events` (`POST /whatsapp/channels/{id}/meta-calling` `{ …, mode: "events" }`): our Meta app receives the number's call events; every call action, the call settings and call permissions stay on Pinnacle's API.
+  - Calling at WhatsApp is never turned on / off by this mode; a broken event feed doesn't make calling unavailable; Check / Fix and "off" work as for Meta direct.
+  - Readiness: "Call events come from Meta direct — call actions via Pinnacle".
+
 ### Added
 
 - **WhatsApp templates by API key (TPL)** — 2026-11-26

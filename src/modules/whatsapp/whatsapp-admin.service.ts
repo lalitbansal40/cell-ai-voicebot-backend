@@ -26,6 +26,7 @@ import { auditChannel, type WaActor } from './channel-status';
 import type { WhatsAppContext } from './context';
 import { getWhatsAppSolutionId, setWhatsAppSolutionId } from './embedded-signup-config';
 import type { WhatsAppJobs } from './jobs';
+import type { MetaCallingInput } from './meta-calling.service';
 import type { PartnerActor } from './partner-api.service';
 import type { WhatsAppService } from './whatsapp.service';
 
@@ -362,11 +363,7 @@ export const enableChannelMetaCalling = async (
   req: Request,
   deps: WhatsAppAdminDeps,
   channelId: string,
-  body:
-    | { code: string; wabaId?: string | undefined; phoneNumberId?: string | undefined }
-    | {
-        accessToken: string;
-      },
+  body: MetaCallingInput,
 ) => {
   const r = await deps.service.enableMetaCalling(
     await accountOfChannel(channelId),

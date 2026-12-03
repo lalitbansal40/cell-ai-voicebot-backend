@@ -126,7 +126,7 @@ All routes below are superadmin only, refused while impersonating, and answer `5
 ## Open with Pinnacle
 
 1. ~~Production host of the WhatsApp Voice API.~~ Answered (WPC, Dec 2026): the same host as messages, `https://partnersv1.pinbot.ai/v3`.
-2. ~~Are `calls` webhooks relayed by `setwebhook` unchanged and quickly?~~ Yes: `calls` events of the number reached us through the relay (1 Dec 2026).
+2. **Are `calls` webhooks relayed by `setwebhook`?** Not seen yet. The `calls` events of 1 Dec 2026 came from Meta directly (Meta direct was on). On 3 Dec, with Meta direct off and calling on through Pinnacle, an incoming call rang the phone but no `calls` event reached our callback (messages and `account_settings_update` did). Until Pinnacle relays them, use **Call events Meta se lo** (WCE, below).
 3. ~~SDP passthrough both ways?~~ Yes, per the Voice Wrapper document (`session.sdp` on `connect`, `pre_accept`, `accept`).
 4. Exact paths for phone number and profile reads (`/v3/business/{id}`), block users and media delete.
 5. Rate limits per key and number.
@@ -167,6 +167,17 @@ A managed number's WhatsApp calls (incoming and outgoing, team and AI) run over 
 - **Test calling API** (read-only, no call placed): key, webhook, calls API reachable (a `terminate` of a call id that doesn't exist — an answer about the call id = reachable; 401 = key refused; 404 = no calls API), settings (info), customer permission (with a number).
 - `call_permissions`: we send `user_wa_id` as digits; if Pinnacle refuses the parameter, the client retries once with `+digits` and keeps that form.
 - Server: `PINNACLE_VOICE_BASE_URL` must be **unset** (or `https://partnersv1.pinbot.ai`) — never the test load balancer of the document.
+
+### Call events from Meta, calls via Pinnacle (WCE)
+
+If Pinnacle doesn't relay `calls` webhooks (incoming calls ring the phone but no card appears, and Webhook health shows no `calls`), the number can take **only the call events** from Meta directly while every call action stays on Pinnacle:
+
+1. Number details → **Calls on this number** → **Call events Meta se lo**. Same popup / System User token as Meta direct (below), with `mode: events`.
+2. Steps: token, same WABA / number, our app subscribed to the WABA, `calls` field on the app webhook. Calling at WhatsApp is **not** touched (no `calling_on` step).
+3. From then on Meta's `calls` / `account_settings_update` for the number are kept from `/webhooks/meta` (the relay's `calls` copies are dropped, so a call is never handled twice). Pre-accept / accept / reject / terminate / connect, call settings and call permissions still go to **Pinnacle's API** with the number's key — no Meta App Review needed for these.
+4. A broken event feed (token refused, unsubscribed) marks `metaCalling.status = error` but does **not** make calling unavailable; **Check / Fix** repairs it. **Meta call events off** unsubscribes our app and leaves calling as it is.
+
+API: `POST /whatsapp/channels/{id}/meta-calling` with `mode: "events"` (default `calls`); the channel's `metaCalling.mode` tells which.
 
 ## Calls via Meta direct, messages on the partner (PMC) — optional
 

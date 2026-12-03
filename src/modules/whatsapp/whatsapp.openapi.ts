@@ -3,6 +3,7 @@ import { META_EVENT_STATUSES } from '../../db/models/meta-webhook-event.model';
 import {
   CONNECT_STEPS,
   META_CALLING_METHODS,
+  META_CALLING_MODES,
   META_CALLING_STATUSES,
   META_PAYERS,
   REGISTRATION_STATUSES,
@@ -72,6 +73,10 @@ export const MetaCallingSchema = registry.register(
   z.object({
     status: z.enum(META_CALLING_STATUSES).openapi({
       description: '`on` = calls go over Meta Graph; messages stay on the partner',
+    }),
+    mode: z.enum(META_CALLING_MODES).openapi({
+      description:
+        '`calls` = calls over Meta Graph; `events` = only the call webhooks come from Meta, call actions and settings stay on the partner',
     }),
     method: z.enum(META_CALLING_METHODS).nullable(),
     tokenLast4: s,

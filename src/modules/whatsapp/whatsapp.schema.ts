@@ -1,6 +1,10 @@
 import { WHATSAPP_LIMITS } from '../../config/limits';
 import { META_EVENT_STATUSES } from '../../db/models/meta-webhook-event.model';
-import { WA_CHANNEL_STATUSES, WA_MODES } from '../../db/models/whatsapp-channel.model';
+import {
+  META_CALLING_MODES,
+  WA_CHANNEL_STATUSES,
+  WA_MODES,
+} from '../../db/models/whatsapp-channel.model';
 import { z } from '../../shared/openapi/zod';
 import { ObjectIdSchema } from '../../shared/validation/schemas';
 import { INBOX_SIMULATOR_KINDS } from '../inbox/simulator-kinds';
@@ -22,6 +26,11 @@ export const ChannelParams = z.strictObject({ id: ObjectIdSchema });
  * PMC: turn calls over Meta Graph on for a managed number — the Embedded Signup `code` for
  * the same WABA / number, or (platform team only) a System User access token.
  */
+const MetaCallingModeField = z.enum(META_CALLING_MODES).optional().openapi({
+  description:
+    '`calls` (default) = calls over Meta Graph; `events` = only receive call webhooks from Meta, calls stay on the partner',
+});
+
 export const MetaCallingBody = z
   .union([
     z.strictObject({
@@ -32,12 +41,14 @@ export const MetaCallingBody = z
         .openapi({ description: 'Code from FB.login (single use, ~30 s)' }),
       wabaId: MetaId.optional(),
       phoneNumberId: MetaId.optional(),
+      mode: MetaCallingModeField,
     }),
     z.strictObject({
       accessToken: z.string().min(20).max(4096).openapi({
         description:
           'A System User access token with this WABA (platform team only: admin route or superadmin full access)',
       }),
+      mode: MetaCallingModeField,
     }),
   ])
   .openapi('WhatsAppMetaCallingInput');

@@ -9226,6 +9226,11 @@
             "enum": ["off", "on", "error"],
             "description": "`on` = calls go over Meta Graph; messages stay on the partner"
           },
+          "mode": {
+            "type": "string",
+            "enum": ["calls", "events"],
+            "description": "`calls` = calls over Meta Graph; `events` = only the call webhooks come from Meta, call actions and settings stay on the partner"
+          },
           "method": {
             "type": ["string", "null"],
             "enum": ["embedded_signup", "system_user_token", null]
@@ -9265,6 +9270,7 @@
         },
         "required": [
           "status",
+          "mode",
           "method",
           "tokenLast4",
           "tokenExpiresAt",
@@ -11029,6 +11035,11 @@
                 "maxLength": 64,
                 "pattern": "^(\\d+|fake_[a-z]+_[0-9a-f]{12})$",
                 "example": "106540352242922"
+              },
+              "mode": {
+                "type": "string",
+                "enum": ["calls", "events"],
+                "description": "`calls` (default) = calls over Meta Graph; `events` = only receive call webhooks from Meta, calls stay on the partner"
               }
             },
             "required": ["code"],
@@ -11042,6 +11053,11 @@
                 "minLength": 20,
                 "maxLength": 4096,
                 "description": "A System User access token with this WABA (platform team only: admin route or superadmin full access)"
+              },
+              "mode": {
+                "type": "string",
+                "enum": ["calls", "events"],
+                "description": "`calls` (default) = calls over Meta Graph; `events` = only receive call webhooks from Meta, calls stay on the partner"
               }
             },
             "required": ["accessToken"],

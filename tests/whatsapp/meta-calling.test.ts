@@ -369,6 +369,121 @@ describe('webhooks for a managed number with calls over Meta (PMC-T5)', () => {
   });
 });
 
+describe('call events only from Meta, calls via Pinnacle (WCE)', () => {
+  const envelopeOf = (fixture: string, ch: WhatsAppChannelDoc) =>
+    webhookFor(fixture, ch) as unknown as WebhookEnvelope;
+  const jobs = { enqueueEvent: () => Promise.resolve() };
+  const count = (field: string, source: 'meta' | 'pinnacle', ch: WhatsAppChannelDoc) =>
+    MetaWebhookEventModel.countDocuments({ field, source, phoneNumberId: ch.phoneNumberId });
+  const enableEvents = (m: Awaited<ReturnType<typeof managed>>) =>
+    w.svc.enableMetaCalling(
+      acc.account._id,
+      m.id,
+      {
+        code: codeFor(m.signup),
+        wabaId: m.ids.wabaId,
+        phoneNumberId: m.ids.phoneNumberId,
+        mode: 'events',
+      },
+      actor(),
+      { allowToken: false },
+    );
+  const pinnacleCalling = async (id: string) =>
+    WhatsAppChannelModel.updateOne(
+      { _id: id },
+      {
+        $set: {
+          'calling.status': 'enabled',
+          'calling.unavailableReason': null,
+          'calling.settingsSource': 'partner_write',
+        },
+      },
+    );
+
+  it('turn on: subscribed with `calls`, calling at WhatsApp untouched, call actions stay on Pinnacle', async () => {
+    const m = await managed();
+    await pinnacleCalling(m.id);
+    const before = ops().length;
+    const r = await enableEvents(m);
+    expect(r.steps.map((s) => [s.key, s.ok])).toEqual([
+      ['token', true],
+      ['verify', true],
+      ['app_subscribed', true],
+      ['fields', true],
+    ]);
+    expect(ops().slice(before)).not.toContain('updateCallingSettings');
+    expect(ops().slice(before)).not.toContain('getPhoneSettings');
+    const row = await stored(m.id);
+    expect(row?.metaCalling).toMatchObject({ status: 'on', mode: 'events' });
+    expect(r.channel.metaCalling).toMatchObject({ status: 'on', mode: 'events' });
+    expect(row?.calling).toMatchObject({ status: 'enabled', settingsSource: 'partner_write' });
+    const client = callingClientFor(w.ctx, row!, 'pin_key');
+    expect(client).toMatchObject({ via: 'pinnacle', token: 'pin_key' });
+    expect(client.api).toBe(w.pinnacle);
+    const audit = await AuditLogModel.findOne({
+      action: 'whatsapp.meta_calling_enabled',
+      'target.id': m.id,
+    }).lean();
+    expect(audit?.meta).toMatchObject({ mode: 'events' });
+  });
+
+  it("Meta's `calls` are kept (relay copy dropped, no double call); messages stay on the relay", async () => {
+    const m = await managed();
+    await enableEvents(m);
+    resetManagedNumbersCache();
+    const on = (await stored(m.id))!;
+    await ingestEnvelope(w.ctx, jobs, envelopeOf('calls-connect-uic.json', on), { source: 'meta' });
+    await ingestEnvelope(w.ctx, jobs, envelopeOf('messages-text-link.json', on), {
+      source: 'meta',
+    });
+    expect(await count('calls', 'meta', on)).toBe(1);
+    expect(await count('messages', 'meta', on)).toBe(0);
+    await ingestEnvelope(w.ctx, jobs, envelopeOf('calls-status-ringing.json', on), {
+      source: 'pinnacle',
+      channel: on,
+    });
+    expect(await count('calls', 'pinnacle', on)).toBe(0);
+  });
+
+  it('a broken event feed does not stop calls over Pinnacle; Check / Fix repairs it', async () => {
+    const m = await managed();
+    await pinnacleCalling(m.id);
+    w.fake.setAppSubscriptionFields(['messages']);
+    w.fake.failNext(
+      'setAppSubscription',
+      graphError(400, { error: { code: 100, message: 'Callback verification failed' } }),
+    );
+    const r = await enableEvents(m);
+    expect(r.channel.metaCalling).toMatchObject({ status: 'error', mode: 'events' });
+    // calls keep running over Pinnacle (no "Meta calling broken")
+    expect(r.channel.calling).toMatchObject({ status: 'enabled', unavailableReason: null });
+    const row = await stored(m.id);
+    expect(callingClientFor(w.ctx, row!, 'pin').via).toBe('pinnacle');
+    const fixed = await w.svc.checkMetaCalling(acc.account._id, m.id, actor());
+    expect(fixed.steps.map((s) => s.key)).not.toContain('calling_on');
+    expect(fixed.channel.metaCalling).toMatchObject({ status: 'on', mode: 'events', error: null });
+    expect(fixed.channel.calling).toMatchObject({ status: 'enabled' });
+  });
+
+  it('turn off: unsubscribed, calling at WhatsApp and on our row untouched', async () => {
+    const m = await managed();
+    await pinnacleCalling(m.id);
+    await enableEvents(m);
+    const before = ops().length;
+    const r = await w.svc.disableMetaCalling(
+      acc.account._id,
+      m.id,
+      { turnOffAtWhatsApp: true },
+      actor(),
+    );
+    expect(r).toMatchObject({ turnedOffAtWhatsApp: false, unsubscribed: true });
+    expect(ops().slice(before)).not.toContain('updateCallingSettings');
+    const row = await stored(m.id);
+    expect(row?.metaCalling).toMatchObject({ status: 'off', mode: 'calls', tokenSealed: null });
+    expect(row?.calling).toMatchObject({ status: 'enabled', settingsSource: 'partner_write' });
+  });
+});
+
 describe('HTTP (PMC-T4)', () => {
   const appFor = () =>
     buildTestApp({}, { whatsapp: { ctx: w.ctx, jobs: { enqueueEvent: () => Promise.resolve() } } });

@@ -55,6 +55,14 @@ Turning calling on answered "Meta returned an error." The panel hid Meta's words
 - Meta's error relayed by Pinnacle is stored on the number (`calling.lastError`) and the calling card shows Meta's code + message;
 - Read again also refreshes the readiness checklist.
 
+## Live follow-up 2 (3 Dec 2026) — call events from Meta (WCE)
+
+Calling ON over Pinnacle worked (`success: true`, readiness all ✅, Test calling API ✅, customer permission permanent). An incoming call then rang the phone but no card appeared: **Pinnacle doesn't relay `calls` webhooks** (Webhook health: `messages` and `account_settings_update` only). The 1 Dec call events had come from Meta directly while Meta direct was on; turning Meta direct off unsubscribed our app.
+
+Fix: `metaCalling.mode = 'events'` — Number details → **Call events Meta se lo**: our app subscribes to the WABA with `calls`, Meta's call events are kept, every call action / setting / permission stays on Pinnacle. Tests: 4 service tests (`tests/whatsapp/meta-calling.test.ts`), 3 call-path tests (`tests/calls-wa/meta-direct-calls.test.ts`), 3 frontend tests.
+
+Live: Number details → Calls on this number → **Call events Meta se lo** → same WABA / number (or a System User token) → all 4 steps ✅ → call the number → card → Accept.
+
 ## Live check (owner present, after the client deploys)
 
 | #   | Step                                                                   | Expected                                                                 | Result |

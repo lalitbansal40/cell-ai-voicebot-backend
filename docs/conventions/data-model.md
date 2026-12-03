@@ -1134,6 +1134,7 @@ Call `dispositionSource: flow | agent | user | ai | null`, `insights { status, r
 ## Phase 18B — WhatsApp calling go-live
 
 - `whatsappChannels.calling.lastCallsWebhookAt` (Date | null): set on every `calls` webhook for the number (readiness). No migration: absent = null.
+- `whatsappChannels.metaCalling.mode` (`'calls' | 'events'`, WCE): `calls` = a managed number's calls over Meta Graph (PMC); `events` = our Meta app only receives the number's `calls` webhooks, call actions and settings stay on Pinnacle. No migration: absent = `calls`.
 - `whatsappChannels.calling.settingsSource` (`'meta_read' | 'partner_write' | null`, WPC): where the stored call settings come from — read back from Meta's GET, or (managed numbers, Pinnacle has no GET) the values last written from our panel / applied from a relayed `account_settings_update`. No migration: absent = null.
 - Redis: `wa:readiness:calls-webhook` (1 h), `wa:readiness:scope:<channelId>` (1 h).
 - `contacts.waCallPermission` (`allowed` | `asked` | `declined` | `none`, default `none`): best WhatsApp call permission over the account's numbers, rewritten on every permission change (request, reply, revoke, expiry sweep). Filter / segment key `whatsappCallPermission` (eq / neq); `none` also matches contacts saved before the field.

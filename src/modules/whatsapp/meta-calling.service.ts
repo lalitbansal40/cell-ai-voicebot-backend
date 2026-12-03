@@ -5,6 +5,7 @@ import {
   defaultMetaCalling,
   WhatsAppChannelModel,
   type MetaCallingMethod,
+  type MetaCallingMode,
   type WaMetaCalling,
   type WhatsAppChannelDoc,
 } from '../../db/models/whatsapp-channel.model';
@@ -44,9 +45,10 @@ export interface MetaCallingStep {
   detail: string | null;
 }
 
-export type MetaCallingInput =
+export type MetaCallingInput = (
   | { code: string; wabaId?: string | undefined; phoneNumberId?: string | undefined }
-  | { accessToken: string };
+  | { accessToken: string }
+) & { mode?: MetaCallingMode | undefined };
 
 /** 6 turn-on / check attempts per 10 minutes per number. */
 export const META_CALLING_MAX = 6;
@@ -180,7 +182,7 @@ export const createMetaCallingService = (ctx: WhatsAppContext, hooks: MetaCallin
     channel: WhatsAppChannelDoc,
     token: string,
     steps: MetaCallingStep[],
-    options: { fix: boolean; turnOn: boolean },
+    options: { fix: boolean; turnOn: boolean; eventsOnly?: boolean },
   ): Promise<{ ok: boolean; failedStep: string | null; error: string | null }> => {
     const now = nowOf(ctx);
     const check = await checkWebhook(
@@ -213,6 +215,8 @@ export const createMetaCallingService = (ctx: WhatsAppContext, hooks: MetaCallin
         error: check.state.error ?? 'Meta does not send this number’s calls to us yet',
       };
     }
+    // WCE: events only — calling on / off and every call action stay on Pinnacle
+    if (options.eventsOnly) return { ok: true, failedStep: null, error: null };
     try {
       // meta-only: our app's token on the managed number (PMC)
       const settings = await meta.getPhoneSettings(token, channel.phoneNumberId ?? '');
@@ -247,7 +251,13 @@ export const createMetaCallingService = (ctx: WhatsAppContext, hooks: MetaCallin
     }
   };
 
-  const fail = async (channel: WhatsAppChannelDoc, step: string, code: string, text: string) => {
+  const fail = async (
+    channel: WhatsAppChannelDoc,
+    step: string,
+    code: string,
+    text: string,
+    eventsOnly = false,
+  ) => {
     await WhatsAppChannelModel.updateOne(
       { _id: channel._id },
       {
@@ -255,8 +265,13 @@ export const createMetaCallingService = (ctx: WhatsAppContext, hooks: MetaCallin
           'metaCalling.status': 'error',
           'metaCalling.checkedAt': nowOf(ctx),
           'metaCalling.error': { code, step, message: text.slice(0, 300) },
-          'calling.status': 'unavailable',
-          'calling.unavailableReason': 'meta_calling_broken',
+          // WCE: events only — calls keep running over Pinnacle
+          ...(eventsOnly
+            ? {}
+            : {
+                'calling.status': 'unavailable',
+                'calling.unavailableReason': 'meta_calling_broken',
+              }),
         },
       },
     );
@@ -291,8 +306,10 @@ export const createMetaCallingService = (ctx: WhatsAppContext, hooks: MetaCallin
       method = 'embedded_signup';
     }
     await rateLimit(id);
+    const mode: MetaCallingMode = input.mode ?? 'calls';
+    const eventsOnly = mode === 'events';
     const steps: MetaCallingStep[] = [];
-    const base = { method, ...(options.byAdmin ? { byAdmin: true } : {}) };
+    const base = { method, mode, ...(options.byAdmin ? { byAdmin: true } : {}) };
     try {
       if (!('accessToken' in input)) {
         try {
@@ -321,6 +338,7 @@ export const createMetaCallingService = (ctx: WhatsAppContext, hooks: MetaCallin
       {
         $set: {
           'metaCalling.method': method,
+          'metaCalling.mode': mode,
           'metaCalling.tokenSealed': sealSecret(ctx, token!),
           'metaCalling.tokenLast4': last4(token!),
           'metaCalling.tokenExpiresAt': info.expiresAt,
@@ -332,12 +350,18 @@ export const createMetaCallingService = (ctx: WhatsAppContext, hooks: MetaCallin
     );
     let result;
     try {
-      result = await finish(channel, token!, steps, { fix: true, turnOn: true });
+      result = await finish(channel, token!, steps, { fix: true, turnOn: true, eventsOnly });
     } catch (err) {
       result = { ok: false, failedStep: 'webhook', error: message(err) };
     }
     if (!result.ok) {
-      await fail(channel, result.failedStep ?? 'webhook', 'step_failed', result.error ?? 'Failed');
+      await fail(
+        channel,
+        result.failedStep ?? 'webhook',
+        'step_failed',
+        result.error ?? 'Failed',
+        eventsOnly,
+      );
       const updated = await reload(channel._id);
       await audit(updated, 'whatsapp.meta_calling_failed', actor, {
         ...base,
@@ -388,10 +412,11 @@ export const createMetaCallingService = (ctx: WhatsAppContext, hooks: MetaCallin
       throw new ConflictError('CONFLICT_INVALID_STATE', 'Calls over Meta direct are already off.');
     }
     const token = tokenOf(channel);
+    const eventsOnly = state.mode === 'events';
     let turnedOff = false;
     let unsubscribed = false;
     if (token) {
-      if (input.turnOffAtWhatsApp) {
+      if (input.turnOffAtWhatsApp && !eventsOnly) {
         try {
           // meta-only: our app's token on the managed number (PMC)
           await meta.updateCallingSettings(token, channel.phoneNumberId ?? '', {
@@ -426,15 +451,18 @@ export const createMetaCallingService = (ctx: WhatsAppContext, hooks: MetaCallin
     await WhatsAppChannelModel.updateOne(
       { _id: channel._id },
       {
-        $set: {
-          metaCalling: defaultMetaCalling(),
-          // WPC D7: calls go back to Pinnacle — off until turned on there from our panel
-          'calling.status': 'disabled',
-          'calling.unavailableReason': null,
-          'calling.syncedAt': nowOf(ctx),
-          'calling.settingsSource': 'partner_write',
-          'calling.lastError': null,
-        },
+        $set: eventsOnly
+          ? // WCE: calls already run over Pinnacle — only Meta's event feed stops
+            { metaCalling: defaultMetaCalling() }
+          : {
+              metaCalling: defaultMetaCalling(),
+              // WPC D7: calls go back to Pinnacle — off until turned on there from our panel
+              'calling.status': 'disabled',
+              'calling.unavailableReason': null,
+              'calling.syncedAt': nowOf(ctx),
+              'calling.settingsSource': 'partner_write',
+              'calling.lastError': null,
+            },
       },
     );
     const updated = await reload(channel._id);
@@ -458,6 +486,7 @@ export const createMetaCallingService = (ctx: WhatsAppContext, hooks: MetaCallin
     options: { fix: boolean; audit: boolean; byAdmin?: boolean },
   ) => {
     const before = stateOf(channel).status;
+    const eventsOnly = stateOf(channel).mode === 'events';
     const steps: MetaCallingStep[] = [];
     const token = tokenOf(channel);
     let failed: { step: string; code: string; text: string } | null = null;
@@ -482,7 +511,11 @@ export const createMetaCallingService = (ctx: WhatsAppContext, hooks: MetaCallin
             },
           },
         );
-        const result = await finish(channel, token, steps, { fix: options.fix, turnOn: false });
+        const result = await finish(channel, token, steps, {
+          fix: options.fix,
+          turnOn: false,
+          eventsOnly,
+        });
         if (!result.ok) {
           failed = {
             step: result.failedStep ?? 'webhook',
@@ -512,7 +545,7 @@ export const createMetaCallingService = (ctx: WhatsAppContext, hooks: MetaCallin
     }
     const now = nowOf(ctx);
     if (failed) {
-      await fail(channel, failed.step, failed.code, failed.text);
+      await fail(channel, failed.step, failed.code, failed.text, eventsOnly);
     } else {
       await WhatsAppChannelModel.updateOne(
         { _id: channel._id },

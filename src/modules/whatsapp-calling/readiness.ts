@@ -108,6 +108,7 @@ export const readinessItems = (f: ReadinessFacts): ReadinessItem[] => {
   const verified = c.businessVerificationStatus ?? null;
   const managed = c.provider === 'pinnacle';
   const direct = managed ? (c.metaCalling?.status ?? 'off') : null;
+  const eventsOnly = managed && c.metaCalling?.mode === 'events';
   const items: ReadinessItem[] = [
     {
       key: 'cloud_api',
@@ -271,7 +272,7 @@ export const readinessItems = (f: ReadinessFacts): ReadinessItem[] => {
         : "Superadmin → WhatsApp billing → Calling rates: import Meta's INR card.",
     },
   ];
-  if (managed && (direct === 'on' || direct === 'error')) {
+  if (managed && !eventsOnly && (direct === 'on' || direct === 'error')) {
     items.push({
       key: 'meta_direct',
       ok: direct === 'on',
@@ -307,12 +308,24 @@ export const readinessItems = (f: ReadinessFacts): ReadinessItem[] => {
             ? 'Ask support to reset the partner webhook for this number.'
             : null,
     });
-    items.push({
-      key: 'meta_direct',
-      ok: null,
-      detail: 'Optional: calls via Meta direct (not needed)',
-      fix: null,
-    });
+    items.push(
+      eventsOnly && (direct === 'on' || direct === 'error')
+        ? {
+            key: 'meta_direct',
+            ok: direct === 'on',
+            detail:
+              direct === 'on'
+                ? 'Call events come from Meta direct — call actions via Pinnacle'
+                : `Call events from Meta direct stopped: ${c.metaCalling?.error?.message ?? 'check it'}`,
+            fix: direct === 'on' ? null : 'Number details → Calls on this number → "Check / Fix".',
+          }
+        : {
+            key: 'meta_direct',
+            ok: null,
+            detail: 'Optional: calls via Meta direct (not needed)',
+            fix: null,
+          },
+    );
   }
   return items;
 };
@@ -412,6 +425,8 @@ export const createCallingReadiness = (deps: ReadinessDeps) => {
     const managed = channel.provider === 'pinnacle';
     const direct = managed && channel.metaCalling?.status === 'on';
     const broken = managed && channel.metaCalling?.status === 'error';
+    // WCE: events only — Meta sends the calls, Pinnacle's key does the call actions
+    const eventsOnly = managed && channel.metaCalling?.mode === 'events';
     const directHook = (): boolean | null => {
       const status = channel.metaCalling?.webhookCheck?.status ?? 'unknown';
       return status === 'unknown' ? null : status === 'ok';
@@ -422,9 +437,9 @@ export const createCallingReadiness = (deps: ReadinessDeps) => {
         : managed
           ? Promise.resolve(Boolean(channel.pinnacle?.webhookSetAt))
           : callsWebhook(),
-      direct
+      direct && !eventsOnly
         ? directPermission(channel)
-        : broken
+        : broken && !eventsOnly
           ? Promise.resolve(false)
           : managed
             ? Promise.resolve(

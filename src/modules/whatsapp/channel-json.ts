@@ -29,6 +29,7 @@ export const metaCallingJson = (m: WaMetaCalling | null | undefined) => {
   const v = m ?? defaultMetaCalling();
   return {
     status: v.status,
+    mode: v.mode ?? 'calls',
     method: v.method,
     tokenLast4: v.tokenLast4,
     tokenExpiresAt: iso(v.tokenExpiresAt),

@@ -98,8 +98,17 @@ export const META_CALLING_STATUSES = ['off', 'on', 'error'] as const;
 export type MetaCallingStatus = (typeof META_CALLING_STATUSES)[number];
 export const META_CALLING_METHODS = ['embedded_signup', 'system_user_token'] as const;
 export type MetaCallingMethod = (typeof META_CALLING_METHODS)[number];
+/**
+ * WCE: `calls` = calls over Meta Graph with our token (PMC); `events` = our app only
+ * receives the number's `calls` webhooks from Meta — every call action and the call
+ * settings stay on Pinnacle (for when Pinnacle doesn't relay `calls`).
+ */
+export const META_CALLING_MODES = ['calls', 'events'] as const;
+export type MetaCallingMode = (typeof META_CALLING_MODES)[number];
 export interface WaMetaCalling {
   status: MetaCallingStatus;
+  /** WCE: missing on old rows = `calls`. */
+  mode?: MetaCallingMode | null;
   method: MetaCallingMethod | null;
   /** Our app's token for this WABA — sealed, never returned. */
   tokenSealed?: string | null;
@@ -117,6 +126,7 @@ export interface WaMetaCalling {
 }
 export const defaultMetaCalling = (): WaMetaCalling => ({
   status: 'off',
+  mode: 'calls',
   method: null,
   tokenSealed: null,
   tokenLast4: null,
@@ -659,6 +669,7 @@ const schema = new Schema<WhatsAppChannelDoc>({
     type: new Schema<WaMetaCalling>(
       {
         status: { type: String, enum: META_CALLING_STATUSES, default: 'off' },
+        mode: { type: String, enum: [...META_CALLING_MODES, null], default: 'calls' },
         method: { type: String, enum: [...META_CALLING_METHODS, null], default: null },
         tokenSealed: { type: String, default: null, select: false },
         tokenLast4: { type: String, default: null, maxlength: 4 },
