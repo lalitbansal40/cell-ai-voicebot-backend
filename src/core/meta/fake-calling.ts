@@ -4,6 +4,7 @@ import type { Redis } from 'ioredis';
 
 import { WHATSAPP_CALL_LIMITS } from '../../config/limits';
 import { FakeWaUser } from '../telephony/whatsapp/fake-user';
+import { sdpOrderProblem } from '../telephony/whatsapp/meta-sdp';
 
 import {
   callActionSchema,
@@ -523,6 +524,7 @@ export const createFakeCalling = (deps: FakeCallingDeps): FakeCalling => {
         const c = await loadCall(active.waCallId);
         if (c?.waId === waId) throw fail(400, 138003, 'Duplicate call');
       }
+      if (sdpOrderProblem(call.sdpOffer)) throw fail(400, 138008, 'Provided SDP is invalid');
       const user = new FakeWaUser();
       let answer: string;
       try {
@@ -592,6 +594,8 @@ export const createFakeCalling = (deps: FakeCallingDeps): FakeCalling => {
         throw fail(400, 100, 'Invalid call id');
       }
       if (c.state !== 'ringing') throw fail(400, 138021, 'The call is not ringing');
+      // real Meta parses the SDP strictly (RFC 8866 line order)
+      if (sdpOrderProblem(sdpAnswer)) throw fail(400, 138008, 'Provided SDP is invalid');
       c.preAcceptSdpHash = hash(sdpAnswer);
       await saveCall(c);
       await users.get(waCallId)?.applyAnswer(sdpAnswer);
@@ -606,6 +610,8 @@ export const createFakeCalling = (deps: FakeCallingDeps): FakeCalling => {
         throw fail(400, 100, 'Invalid call id');
       }
       if (c.state !== 'ringing') throw fail(400, 138021, 'The call is not ringing');
+      // real Meta parses the SDP strictly (RFC 8866 line order)
+      if (sdpOrderProblem(sdpAnswer)) throw fail(400, 138008, 'Provided SDP is invalid');
       // Meta: accept must carry the SDP of pre_accept (else the call fails)
       if (c.preAcceptSdpHash && c.preAcceptSdpHash !== hash(sdpAnswer)) {
         await end(c, 'FAILED', [{ code: 138007, message: 'SDP mismatch' }]);

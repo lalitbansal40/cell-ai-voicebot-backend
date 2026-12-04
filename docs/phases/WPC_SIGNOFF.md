@@ -65,6 +65,8 @@ Live: Number details → Calls on this number → **Call events Meta se lo** →
 
 Live result: the card appeared (events from Meta ✅); **Accept** failed — Pinnacle: "Field 'to' is required when action is connect/pre_accept/accept". Fix: `pre_accept` / `accept` to Pinnacle carry the caller's `to` (doc §2.6–2.7 samples have it); Graph unchanged. Tests: Pinnacle client (body has `to`, Graph has none), fake Pinnacle refuses without `to`.
 
+Live result 2 (4 Dec): `to` accepted by Pinnacle; Meta answered **138008 "Provided SDP is invalid"** on `calls.accept` — our first answer ever validated by real Meta (earlier calls stopped at Meta 10). Cause: `forMeta` wrote `a=setup:active` right after the `m=` line, before `c=IN IP4 …` (RFC 8866 order: `m=`, `i=`, `c=`, `b=`, `k=`, then `a=`). Fix: setup after the `c=` / `b=` lines, `a=ice-options:trickle` dropped; `sdpOrderProblem` and the fake Meta refuse an out-of-order SDP with 138008. Tests: real werift answer / offer through `forMeta` (`tests/calls-wa/meta-sdp.test.ts`; fails on the old code). Panel: 138007 / 138008 say "Call audio (SDP) ka format Meta ne mana kiya" instead of "calling rok rakhi hai".
+
 ## Live check (owner present, after the client deploys)
 
 | #   | Step                                                                   | Expected                                                                 | Result |

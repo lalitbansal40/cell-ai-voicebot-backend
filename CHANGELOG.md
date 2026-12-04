@@ -6,6 +6,10 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ### Fixed
 
+- **Meta 138008 "Provided SDP is invalid" on accept / connect** — 2026-12-04
+  - `forMeta` put `a=setup` before the media section's `c=` line (RFC 8866: `c=` comes before every `a=`); Meta's parser refused the answer. The setup line now follows `c=` / `b=`, and `a=ice-options:trickle` is dropped (non-trickle profile). Offers for outgoing calls had the same problem.
+  - `sdpOrderProblem(sdp)`; the fake Meta refuses an out-of-order SDP with 138008 on connect / pre_accept / accept, like the real one.
+
 - **Accept of an incoming call over Pinnacle (WCE follow-up)** — 2026-12-03
   - Pinnacle refused `accept` with "Field 'to' is required when action is connect/pre_accept/accept".
   - `pre_accept` / `accept` on Pinnacle's Voice Wrapper now carry the caller's `to` (WhatsApp id, else BSUID); Meta's Graph requests are unchanged. The fake Pinnacle refuses them without `to`, like the real one.

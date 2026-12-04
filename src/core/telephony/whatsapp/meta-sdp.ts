@@ -75,6 +75,8 @@ export const forMeta = (
   let publicCandidateFound = false;
   for (const line of audio.slice(1)) {
     if (line.startsWith('a=setup:')) continue;
+    // non-trickle profile: every candidate is in the SDP
+    if (line === 'a=ice-options:trickle') continue;
     if (
       line.startsWith('a=extmap:') &&
       !line.includes('urn:ietf:params:rtp-hdrext:ssrc-audio-level')
@@ -112,11 +114,37 @@ export const forMeta = (
   const rewrittenMline = `m=audio ${match[1]} ${match[2]} ${[...keep].join(' ')}`;
   const setup = `a=setup:${kind === 'offer' ? 'actpass' : 'active'}`;
   if (!outAudio.includes('a=rtcp-mux')) outAudio.push('a=rtcp-mux');
+  // RFC 8866 order inside a media section: m=, i=, c=, b=, k=, then a= (Meta: 138008 otherwise)
+  const fields = outAudio.filter((line) => !line.startsWith('a='));
+  const attributes = outAudio.filter((line) => line.startsWith('a='));
   const result = [
     ...session.filter((line) => !line.startsWith('m=')),
     rewrittenMline,
+    ...fields,
     setup,
-    ...outAudio,
+    ...attributes,
   ];
   return `${result.join('\r\n')}\r\n`;
+};
+
+const SESSION_ORDER = 'vosiuepcbtrzka';
+const MEDIA_ORDER = 'micbka';
+
+/** First line that breaks RFC 8866 line order (Meta answers 138008 "Provided SDP is invalid"), or null. */
+export const sdpOrderProblem = (sdp: string): string | null => {
+  let order = SESSION_ORDER;
+  let last = -1;
+  for (const line of sdp.split(/\r?\n/).filter(Boolean)) {
+    const type = line[0] ?? '';
+    if (line[1] !== '=') return line;
+    if (type === 'm') {
+      order = MEDIA_ORDER;
+      last = 0;
+      continue;
+    }
+    const at = order.indexOf(type);
+    if (at < 0 || at < last) return line;
+    last = at;
+  }
+  return null;
 };
