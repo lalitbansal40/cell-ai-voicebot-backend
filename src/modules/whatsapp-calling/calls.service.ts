@@ -197,6 +197,13 @@ export const inboundChannelFor = (phoneNumberId: string) =>
 /** SAC-T12: a connect Meta never answered (callId → marker, 2 minutes). */
 const UNCERTAIN_TTL_SEC = 120;
 const uncertainKey = (callId: string) => `call:wa:uncertain:${callId}`;
+/**
+ * WCE live: Meta's events of an outgoing call that came before we knew its call id. Meta
+ * sends `connect` (our SDP answer) right after the connect request; through Pinnacle the
+ * request's own answer (the call id) can arrive later than Meta's webhook.
+ */
+const EARLY_TTL_SEC = 120;
+const earlyKey = (waCallId: string) => `call:wa:early:${waCallId}`;
 
 export const createWhatsAppCalls = (deps: WhatsAppCallsDeps) => {
   /**
@@ -549,13 +556,20 @@ export const createWhatsAppCalls = (deps: WhatsAppCallsDeps) => {
       if (e.id !== call.waCallId) continue;
       if (e.event === 'connect' && e.session?.sdp_type === 'answer' && !call.answerApplied) {
         call.answerApplied = true;
-        await call.peer.applyAnswer(e.session.sdp).catch((err: unknown) => {
-          deps.logger.warn(
-            { errName: (err as Error).name, callId: call.callId },
-            'whatsapp call: answer not applied',
-          );
+        const failed = await call.peer.applyAnswer(e.session.sdp).then(
+          () => null,
+          (err: unknown) => {
+            deps.logger.warn(
+              { errName: (err as Error).name, callId: call.callId },
+              'whatsapp call: answer not applied',
+            );
+            return (err as Error).name || 'Error';
+          },
+        );
+        await timeline(call.callId, failed ? 'answer_failed' : 'connect', {
+          answer: describeSdp(e.session.sdp),
+          ...(failed ? { errName: failed } : {}),
         });
-        await timeline(call.callId, 'connect');
       }
       if (e.event === 'terminate') {
         call.terminated = true;
@@ -621,6 +635,18 @@ export const createWhatsAppCalls = (deps: WhatsAppCallsDeps) => {
     return parsed.success ? parsed.data : null;
   };
 
+  /** WCE live: Meta's events that came before the connect request's answer (see `earlyKey`). */
+  const replayEarly = async (call: LiveCall, waCallId: string) => {
+    const ids = await ctx.redis.lrange(earlyKey(waCallId), 0, -1).catch(() => [] as string[]);
+    if (!ids.length) return;
+    await ctx.redis.del(earlyKey(waCallId)).catch(() => 0);
+    await timeline(call.callId, 'early_events', { count: ids.length });
+    for (const id of ids) {
+      const value = await loadEvent(id);
+      if (value) await applyEvent(call, id, value);
+    }
+  };
+
   const ownerHandler = (call: LiveCall) => async (message: BusMessage) => {
     if (message.type !== 'calls_event') return;
     const value = await loadEvent(message.eventId);
@@ -653,6 +679,26 @@ export const createWhatsAppCalls = (deps: WhatsAppCallsDeps) => {
         kind,
       });
       if (where !== 'no_owner') continue;
+      const outgoing =
+        (parsed.data.calls ?? []).some(
+          (e) => e.id === waCallId && e.direction === 'BUSINESS_INITIATED',
+        ) || (parsed.data.statuses ?? []).some((st) => (st as { id?: string }).id === waCallId);
+      if (outgoing) {
+        // kept for the outgoing call that doesn't know its id yet (replayed once it does)
+        await ctx.redis
+          .multi()
+          .rpush(earlyKey(waCallId), event.eventId)
+          .expire(earlyKey(waCallId), EARLY_TTL_SEC)
+          .exec()
+          .catch(() => undefined);
+        const again = await deps.bus.toOwner(waCallId, {
+          type: 'calls_event',
+          eventId: event.eventId,
+          waCallId,
+          kind,
+        });
+        if (again !== 'no_owner') continue;
+      }
       // SAC-T12: an outbound call we gave up on (Meta never answered our connect) rings
       // after all — end it at Meta so the customer isn't left with a call nobody is on
       const late = (parsed.data.statuses ?? []).find(
@@ -1137,6 +1183,7 @@ export const createWhatsAppCalls = (deps: WhatsAppCallsDeps) => {
       },
     );
     await session.start();
+    await replayEarly(entry, waCallId);
     notifyAccount(entry.accountId, 'call.created', { callId: entry.callId, isTest: false });
     await recordAudit({
       accountId: actor.accountId,

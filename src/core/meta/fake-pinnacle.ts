@@ -61,6 +61,8 @@ export interface FakePinnacleClient extends PinnacleClient {
   }): Promise<FakeManagedNumber>;
   /** Simulates the partner changing the callback in its panel. */
   overwriteWebhook(phoneNumberId: string, webhook: PinnacleWebhook | null): Promise<void>;
+  /** WCE live: Pinnacle answers `connect` this much later (Meta's webhook comes first). */
+  setConnectLatency(ms: number): void;
 }
 
 const invalidKey = () =>
@@ -92,6 +94,7 @@ export const createFakePinnacleClient = (
   const settingsWrites: FakePinnacleClient['settingsWrites'] = [];
   const failures = new Map<string, MetaApiError[]>();
   let ignoreWrites = false;
+  let connectLatencyMs = 0;
 
   const track = (op: string, target: string | null) => {
     calls.push({ op, target });
@@ -160,7 +163,11 @@ export const createFakePinnacleClient = (
     createTemplate: relay('createTemplate'),
     editTemplate: relay('editTemplate'),
     deleteTemplate: relay('deleteTemplate'),
-    startCall: relay('startCall', true),
+    startCall: async (...args: Parameters<MetaClient['startCall']>) => {
+      const started = await relay('startCall', true)(...args);
+      if (connectLatencyMs) await new Promise((r) => setTimeout(r, connectLatencyMs));
+      return started as Awaited<ReturnType<MetaClient['startCall']>>;
+    },
     // WCE: like the real Voice Wrapper — pre_accept / accept need the caller's `to`
     preAcceptCall: (...args: Parameters<MetaClient['preAcceptCall']>) =>
       args[4] ? relay('preAcceptCall')(...args) : missingTo('preAcceptCall', args[1]),
@@ -269,6 +276,9 @@ export const createFakePinnacleClient = (
       failures.set(op, [...(failures.get(op) ?? []), error]);
     },
 
+    setConnectLatency(ms: number) {
+      connectLatencyMs = ms;
+    },
     ignoreWebhookWrites(on: boolean) {
       ignoreWrites = on;
     },

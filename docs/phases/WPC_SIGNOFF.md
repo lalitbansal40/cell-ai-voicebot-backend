@@ -67,6 +67,8 @@ Live result: the card appeared (events from Meta ✅); **Accept** failed — Pin
 
 Live result 2 (4 Dec): `to` accepted by Pinnacle; Meta answered **138008 "Provided SDP is invalid"** on `calls.accept` — our first answer ever validated by real Meta (earlier calls stopped at Meta 10). Cause: `forMeta` wrote `a=setup:active` right after the `m=` line, before `c=IN IP4 …` (RFC 8866 order: `m=`, `i=`, `c=`, `b=`, `k=`, then `a=`). Fix: setup after the `c=` / `b=` lines, `a=ice-options:trickle` dropped; `sdpOrderProblem` and the fake Meta refuse an out-of-order SDP with 138008. Tests: real werift answer / offer through `forMeta` (`tests/calls-wa/meta-sdp.test.ts`; fails on the old code). Panel: 138007 / 138008 say "Call audio (SDP) ka format Meta ne mana kiya" instead of "calling rok rakhi hai".
 
+Live result 3 (4 Dec): incoming team call ✅ two-way audio. Outgoing rang and was answered (`completed`), but no audio either way. Cause: Meta's `connect` webhook (the SDP answer) is sent right after the connect request and arrived before Pinnacle's reply gave us the call id, so it was dropped as "no owner". Fix: business-initiated events with no owner are kept for 2 min and replayed once the call id is known (`early_events` in the timeline); `answer_failed` when Meta's answer can't be applied. Test with a late Pinnacle reply (`setConnectLatency`) fails on the old code.
+
 ## Live check (owner present, after the client deploys)
 
 | #   | Step                                                                   | Expected                                                                 | Result |

@@ -450,6 +450,59 @@ describe('call events from Meta, call actions via Pinnacle (WCE)', () => {
     online = [];
   });
 
+  it("outgoing call: Meta's connect (our audio answer) before Pinnacle's reply is kept and applied", async () => {
+    await eventsOnly();
+    await AccountModel.updateOne(
+      { _id: state.acc.account._id },
+      {
+        $set: {
+          'settings.callingWindow': { start: '00:00', end: '23:59', days: [0, 1, 2, 3, 4, 5, 6] },
+        },
+      },
+    );
+    sequence += 1;
+    const waId = `91900009${String(sequence).padStart(5, '0')}`;
+    const contact = await ContactModel.create({
+      accountId: state.acc.account._id,
+      phoneE164: `+${waId}`,
+      source: { type: 'manual' },
+    });
+    await world.w.fake.setCallPermission(state.channel.phoneNumberId ?? '', waId, 'temporary');
+    // live: Pinnacle's answer to connect came after Meta's `connect` webhook
+    world.w.pinnacle.setConnectLatency(1_500);
+    try {
+      const res = await calls().startOutbound(
+        {
+          type: 'user',
+          id: users.agent.user._id,
+          accountId: state.acc.account._id,
+          userId: users.agent.user._id,
+        },
+        {
+          channelId: state.channel._id.toString(),
+          contactId: contact._id.toString(),
+          mode: 'ai',
+          program: { kind: 'agent', id: await createAgentDoc(state.acc.account._id, 'Out WCE') },
+        },
+      );
+      expect(partnerCallOps()).toContain('startCall');
+      await vi.waitFor(() => expect(currentIo).not.toBeNull(), { timeout: 15_000 });
+      const row = await query(res.callId);
+      const events = (row?.whatsapp?.timeline ?? []).map((t) => t.event);
+      expect(events).toEqual(expect.arrayContaining(['early_events', 'connect']));
+      expect(events).not.toContain('answer_failed');
+      if (row?.whatsapp?.waCallId) await world.w.fake.userHangup(row.whatsapp.waCallId);
+      const done = await ended(res.callId);
+      expect(done.status).toBe('completed');
+      // the media really connected (the answer was applied)
+      expect(
+        (done.metrics as { whatsapp?: { setupMs: number | null } } | undefined)?.whatsapp?.setupMs,
+      ).not.toBeNull();
+    } finally {
+      world.w.pinnacle.setConnectLatency(0);
+    }
+  });
+
   it('settings and readiness: Pinnacle for actions, Meta direct item = event feed', async () => {
     await eventsOnly();
     await runtime.settings.updateCalling(

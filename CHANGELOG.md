@@ -6,6 +6,11 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ### Fixed
 
+- **Outgoing WhatsApp call on a managed number: no audio either way (WCE live)** — 2026-12-04
+  - Meta sends `connect` (the SDP answer) right after the connect request. With call events from Meta and the request through Pinnacle, that webhook arrived before Pinnacle's reply gave us the call id. It found no owner and was dropped, so the call was answered with no media.
+  - Business-initiated events with no owner are kept for 2 minutes (`call:wa:early:{waCallId}`) and replayed once the outgoing call knows its id. Timeline: `early_events`; a Meta answer that can't be applied shows as `answer_failed` (with the SDP shape).
+  - Test: the fake Pinnacle can answer `connect` late (`setConnectLatency`); the test fails on the old code.
+
 - **Meta 138008 "Provided SDP is invalid" on accept / connect** — 2026-12-04
   - `forMeta` put `a=setup` before the media section's `c=` line (RFC 8866: `c=` comes before every `a=`); Meta's parser refused the answer. The setup line now follows `c=` / `b=`, and `a=ice-options:trickle` is dropped (non-trickle profile). Offers for outgoing calls had the same problem.
   - `sdpOrderProblem(sdp)`; the fake Meta refuses an out-of-order SDP with 138008 on connect / pre_accept / accept, like the real one.
