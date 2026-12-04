@@ -325,5 +325,12 @@ export const createWhatsAppRouter = ({
       ok(res, await service.disconnect(accountOf(req), params.id, actorOf(req)));
     }),
   );
+  router.delete(
+    '/channels/:id',
+    ...manage,
+    ...handle({ params: ChannelParams }, async ({ params, req, res }) => {
+      ok(res, await service.remove(accountOf(req), params.id, actorOf(req)));
+    }),
+  );
   return router;
 };

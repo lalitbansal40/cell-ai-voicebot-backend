@@ -4,6 +4,12 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ## [Unreleased]
 
+### Added
+
+- **Delete a disconnected WhatsApp number** — 2026-12-04
+  - `DELETE /whatsapp/channels/{id}` (`whatsapp.manage`): only a disconnected number (409 `WHATSAPP_CHANNEL_NOT_READY` otherwise). It leaves the account's list and can't be opened or used; the record stays so chats, calls, campaigns and reports keep their history. Nothing is sent to Meta / Pinnacle.
+  - Connecting the same number again brings the record back (`deletedAt` cleared). Audit `whatsapp.channel_deleted`.
+
 ### Fixed
 
 - **Outgoing WhatsApp call on a managed number: no audio either way (WCE live)** — 2026-12-04

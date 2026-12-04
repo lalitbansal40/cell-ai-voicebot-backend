@@ -273,7 +273,8 @@ export const createWhatsAppService = (ctx: WhatsAppContext, hooks: WhatsAppServi
   // ── loading ───────────────────────────────────────────────────────────────
   const load = async (accountId: Types.ObjectId, id: string, secrets = false) => {
     if (!Types.ObjectId.isValid(id)) throw new NotFoundError('WhatsApp number not found');
-    const query = WhatsAppChannelModel.findOne({ _id: id, accountId });
+    // a deleted number is gone for the account (its record stays for history)
+    const query = WhatsAppChannelModel.findOne({ _id: id, accountId, deletedAt: null });
     if (secrets) query.select(SECRET_FIELDS);
     const channel = await query.lean<WhatsAppChannelDoc>();
     if (!channel) throw new NotFoundError('WhatsApp number not found');
@@ -704,6 +705,9 @@ export const createWhatsAppService = (ctx: WhatsAppContext, hooks: WhatsAppServi
         connectedAt: now,
         disconnectedBy: null,
         disconnectedAt: null,
+        // connecting a deleted number again brings its record (and history) back
+        deletedBy: null,
+        deletedAt: null,
       };
       let channel: WhatsAppChannelDoc;
       if (reuse) {
@@ -1113,6 +1117,27 @@ export const createWhatsAppService = (ctx: WhatsAppContext, hooks: WhatsAppServi
       );
     }
     return channelListItem(updated);
+  };
+
+  /**
+   * Delete a disconnected number from the account's list. The record stays (chats, calls,
+   * campaigns and reports keep pointing at it) but the account no longer sees or uses it;
+   * connecting the same number again brings it back. Nothing is sent to Meta / the partner.
+   */
+  const remove = async (accountId: Types.ObjectId, id: string, actor: WaActor) => {
+    const channel = await load(accountId, id);
+    if (channel.status !== 'disconnected') {
+      throw notReady('Disconnect this WhatsApp number before deleting it.');
+    }
+    const now = nowOf(ctx);
+    const updated = await WhatsAppChannelModel.findOneAndUpdate(
+      { _id: channel._id, accountId, status: 'disconnected', deletedAt: null },
+      { $set: { deletedAt: now, deletedBy: actor.id } },
+      { returnDocument: 'after' },
+    ).lean<WhatsAppChannelDoc>();
+    if (!updated) throw new NotFoundError('WhatsApp number not found');
+    await auditChannel(updated, 'whatsapp.channel_deleted', actor, {});
+    return { id: updated._id.toString(), deleted: true as const };
   };
 
   // ── PN: managed numbers (Pinnacle partner API) ────────────────────────────
@@ -1624,7 +1649,11 @@ export const createWhatsAppService = (ctx: WhatsAppContext, hooks: WhatsAppServi
 
   // ── views / internal ──────────────────────────────────────────────────────
   const listChannels = async (accountId: Types.ObjectId, status?: WhatsAppChannelDoc['status']) => {
-    const channels = await WhatsAppChannelModel.find({ accountId, ...(status ? { status } : {}) })
+    const channels = await WhatsAppChannelModel.find({
+      accountId,
+      deletedAt: null,
+      ...(status ? { status } : {}),
+    })
       .sort({ createdAt: -1 })
       .lean<WhatsAppChannelDoc[]>();
     const counts: Record<string, number> = {};
@@ -1852,6 +1881,7 @@ export const createWhatsAppService = (ctx: WhatsAppContext, hooks: WhatsAppServi
     retryCoexistenceSync,
     rename,
     disconnect,
+    remove,
     listChannels,
     getChannel,
     getChannelToken,

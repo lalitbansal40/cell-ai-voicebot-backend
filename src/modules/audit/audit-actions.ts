@@ -93,6 +93,7 @@ export const AUDIT_ACTIONS = [
   'whatsapp.credit_line_attached',
   'whatsapp.channel_renamed',
   'whatsapp.channel_disconnected',
+  'whatsapp.channel_deleted',
   'whatsapp.channel_status_changed',
   'whatsapp.billing_mode_changed',
   'whatsapp.event_replayed',

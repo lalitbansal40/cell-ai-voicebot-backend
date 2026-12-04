@@ -328,6 +328,54 @@ describe('rename / disconnect', () => {
   });
 });
 
+describe('delete', () => {
+  it('only a disconnected number; hidden from the list and actions; record and audit kept', async () => {
+    const a = await connected();
+    const b = await connected();
+    expect((await failure(w.svc.remove(acc.account._id, a.id, actor())))?.code).toBe(
+      'WHATSAPP_CHANNEL_NOT_READY',
+    );
+    await w.svc.disconnect(acc.account._id, a.id, actor());
+    w.fake.calls.length = 0;
+    expect(await w.svc.remove(acc.account._id, a.id, actor())).toEqual({ id: a.id, deleted: true });
+    expect(w.fake.calls).toHaveLength(0);
+    const list = await w.svc.listChannels(acc.account._id);
+    expect(list.items.map((c) => c.id)).toEqual([b.id]);
+    expect(list.counts).toEqual({ connected: 1 });
+    for (const p of [
+      w.svc.getChannel(acc.account._id, a.id),
+      w.svc.rename(acc.account._id, a.id, 'x', actor()),
+      w.svc.remove(acc.account._id, a.id, actor()),
+    ]) {
+      expect((await failure(p))?.code).toBe('RESOURCE_NOT_FOUND');
+    }
+    const s = await stored(a.id);
+    expect(s?.deletedAt).toBeInstanceOf(Date);
+    expect(s?.deletedBy).toEqual(ownerId);
+    const audit = await AuditLogModel.findOne({
+      action: 'whatsapp.channel_deleted',
+      'target.id': a.id,
+    }).lean();
+    expect(audit?.meta).toMatchObject({ channelId: a.id, status: 'disconnected' });
+    const other = await createTestAccount();
+    await w.svc.disconnect(acc.account._id, b.id, actor());
+    expect((await failure(w.svc.remove(other.account._id, b.id, actor())))?.code).toBe(
+      'RESOURCE_NOT_FOUND',
+    );
+  });
+
+  it('connecting the same number again brings the deleted record back', async () => {
+    const a = await connected();
+    await w.svc.disconnect(acc.account._id, a.id, actor());
+    await w.svc.remove(acc.account._id, a.id, actor());
+    const again = await connected(a.signup);
+    expect(again.id).toBe(a.id);
+    expect(again.reconnected).toBe(true);
+    expect((await stored(a.id))?.deletedAt).toBeNull();
+    expect((await w.svc.listChannels(acc.account._id)).items.map((c) => c.id)).toEqual([a.id]);
+  });
+});
+
 describe('views and isolation', () => {
   it('list with counts, detail with events / history, other accounts → 404', async () => {
     const a = await connected();

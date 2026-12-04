@@ -436,6 +436,16 @@ registry.registerPath({
   request: { params: ChannelParams },
   responses: { 200: ok(WhatsAppChannelSchema), ...writes },
 });
+registry.registerPath({
+  method: 'delete',
+  path: `${base}/channels/{id}`,
+  tags,
+  summary:
+    'Delete a disconnected number from the list (whatsapp.manage) — history stays; 409 WHATSAPP_CHANNEL_NOT_READY unless disconnected',
+  security: bearer,
+  request: { params: ChannelParams },
+  responses: { 200: ok(z.object({ id: z.string(), deleted: z.literal(true) })), ...writes },
+});
 
 // ── Meta-facing (public) ────────────────────────────────────────────────────
 const metaTags = ['Meta callbacks'];

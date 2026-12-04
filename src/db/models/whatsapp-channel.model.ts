@@ -427,6 +427,9 @@ export interface WhatsAppChannelDoc {
   syncedAt: Date | null;
   disconnectedBy: Types.ObjectId | null;
   disconnectedAt: Date | null;
+  /** Deleted from the account's list (only a disconnected number); the record stays for history. */
+  deletedBy?: Types.ObjectId | null;
+  deletedAt?: Date | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -737,6 +740,8 @@ const schema = new Schema<WhatsAppChannelDoc>({
   syncedAt: { type: Date, default: null },
   disconnectedBy: { type: Schema.Types.ObjectId, default: null },
   disconnectedAt: { type: Date, default: null },
+  deletedBy: { type: Schema.Types.ObjectId, default: null },
+  deletedAt: { type: Date, default: null },
 });
 // coexistence numbers (WhatsApp Business app) can't use calling (Meta)
 schema.pre('validate', function () {
