@@ -630,6 +630,29 @@ registry.registerPath({
   responses: { 200: ok(BusinessProfileSchema), ...writes, 502: { description: 'META_API_ERROR' } },
 });
 registry.registerPath({
+  method: 'get',
+  path: '/api/v1/admin/whatsapp/channels/{id}/profile',
+  tags: ['Superadmin'],
+  summary: 'Business profile of a number of any account (superadmin)',
+  security: bearer,
+  request: { params: ChannelParams },
+  responses: {
+    200: ok(BusinessProfileSchema),
+    ...common,
+    409: errors[409],
+    502: { description: 'META_API_ERROR' },
+  },
+});
+registry.registerPath({
+  method: 'patch',
+  path: '/api/v1/admin/whatsapp/channels/{id}/profile',
+  tags: ['Superadmin'],
+  summary: 'Edit the business profile of a number of any account (superadmin; audited)',
+  security: bearer,
+  request: { params: ChannelParams, ...json(BusinessProfilePatchBody) },
+  responses: { 200: ok(BusinessProfileSchema), ...writes, 502: { description: 'META_API_ERROR' } },
+});
+registry.registerPath({
   method: 'post',
   path: '/api/v1/whatsapp/channels/{id}/profile/photo',
   tags: waTags,

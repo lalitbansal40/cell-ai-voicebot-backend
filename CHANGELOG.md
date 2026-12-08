@@ -6,9 +6,10 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ### Added
 
-- **Delete a disconnected WhatsApp number** — 2026-12-04
-  - `DELETE /whatsapp/channels/{id}` (`whatsapp.manage`): only a disconnected number (409 `WHATSAPP_CHANNEL_NOT_READY` otherwise). It leaves the account's list and can't be opened or used; the record stays so chats, calls, campaigns and reports keep their history. Nothing is sent to Meta / Pinnacle.
-  - Connecting the same number again brings the record back (`deletedAt` cleared). Audit `whatsapp.channel_deleted`.
+- **Superadmin: delete or edit any WhatsApp number** — 2026-12-08
+  - `DELETE /admin/whatsapp/channels/{id}`: any status. An active number is disconnected first (same as Disconnect: never deregistered at Meta, no owner email), then it leaves every list (the account's and the superadmin's). The record stays (`deletedAt`) so chats, calls, campaigns and reports keep their history; connecting the same number again brings it back. Audit `whatsapp.channel_deleted` on the account and the platform account.
+  - `PATCH /admin/whatsapp/channels/{id} { label }` (the name in this app) and `GET` / `PATCH /admin/whatsapp/channels/{id}/profile` (business profile: about, description, address, email, websites, category — Meta / Pinnacle). Never while impersonating.
+  - Owners / admins can no longer delete a number (the 4 Dec `DELETE /whatsapp/channels/{id}` is removed); they still disconnect and rename.
 
 ### Fixed
 

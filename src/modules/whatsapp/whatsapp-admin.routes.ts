@@ -6,6 +6,7 @@ import { AppError, NotFoundError } from '../../shared/errors/app-error';
 import { created, ok } from '../../shared/http/envelope';
 import { blockWhenImpersonating } from '../../shared/middlewares/require-permission';
 import { handle } from '../../shared/middlewares/validate';
+import { BusinessProfilePatchBody } from '../inbox/inbox.schema';
 import { updateAccountWhatsAppBilling } from '../whatsapp-billing/admin.service';
 import { CallingDiagnoseBody } from '../whatsapp-calling/calling-api.schema';
 import { listMetaCallErrors, createCallingDiagnose } from '../whatsapp-calling/diagnose.service';
@@ -13,7 +14,11 @@ import { listMetaCallErrors, createCallingDiagnose } from '../whatsapp-calling/d
 import { partnerApiInfo, revealPartnerKey, tryPartnerApi } from './partner-api.service';
 import {
   addManagedNumber,
+  adminDeleteChannel,
   adminDisconnect,
+  adminGetBusinessProfile,
+  adminRenameChannel,
+  adminUpdateBusinessProfile,
   confirmCreditLine,
   fixChannelWebhook,
   listEvents,
@@ -49,6 +54,7 @@ import {
   ListMetaCallErrorsQuery,
   PartnerKeyRevealBody,
   PartnerTryBody,
+  RenameChannelBody,
 } from './whatsapp.schema';
 
 /**
@@ -117,6 +123,40 @@ export const createWhatsAppAdminRouter = ({
       { params: ChannelParams, body: AdminDisconnectBody },
       async ({ params, body, req, res }) => {
         ok(res, await adminDisconnect(req, need(), params.id, body.reason));
+      },
+    ),
+  );
+  // superadmin: edit / delete any number (never while impersonating)
+  router.patch(
+    '/whatsapp/channels/:id',
+    blockWhenImpersonating(),
+    ...handle(
+      { params: ChannelParams, body: RenameChannelBody },
+      async ({ params, body, req, res }) => {
+        ok(res, await adminRenameChannel(req, need(), params.id, body.label));
+      },
+    ),
+  );
+  router.delete(
+    '/whatsapp/channels/:id',
+    blockWhenImpersonating(),
+    ...handle({ params: ChannelParams }, async ({ params, req, res }) => {
+      ok(res, await adminDeleteChannel(req, need(), params.id));
+    }),
+  );
+  router.get(
+    '/whatsapp/channels/:id/profile',
+    ...handle({ params: ChannelParams }, async ({ params, res }) => {
+      ok(res, await adminGetBusinessProfile(need(), params.id));
+    }),
+  );
+  router.patch(
+    '/whatsapp/channels/:id/profile',
+    blockWhenImpersonating(),
+    ...handle(
+      { params: ChannelParams, body: BusinessProfilePatchBody },
+      async ({ params, body, req, res }) => {
+        ok(res, await adminUpdateBusinessProfile(req, need(), params.id, body));
       },
     ),
   );

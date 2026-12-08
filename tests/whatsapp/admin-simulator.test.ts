@@ -96,6 +96,9 @@ describe('superadmin WhatsApp routes', () => {
         ['get', '/api/v1/admin/whatsapp/events', undefined],
         ['post', `/api/v1/admin/whatsapp/events/${id}/replay`, {}],
         ['post', `/api/v1/admin/whatsapp/channels/${id}/disconnect`, { reason: 'abc' }],
+        ['patch', `/api/v1/admin/whatsapp/channels/${id}`, { label: 'x' }],
+        ['delete', `/api/v1/admin/whatsapp/channels/${id}`, undefined],
+        ['patch', `/api/v1/admin/whatsapp/channels/${id}/profile`, { about: 'x' }],
         ['patch', `/api/v1/admin/accounts/${accId}/whatsapp-billing`, { metaPayer: 'customer' }],
         ['post', `/api/v1/admin/accounts/${accId}/whatsapp/manual-connect`, {}],
       ] as const) {
@@ -314,6 +317,97 @@ describe('superadmin WhatsApp routes', () => {
           .send({ reason: 'abc' })
       ).status,
     ).toBe(404);
+  });
+
+  it('rename and business profile of any account number; audited', async () => {
+    const { id } = await connect();
+    const renamed = await request(app())
+      .patch(`/api/v1/admin/whatsapp/channels/${id}`)
+      .set(bearer(superadmin.token))
+      .send({ label: 'Support desk' });
+    expect(renamed.status).toBe(200);
+    expect(renamed.body.data.label).toBe('Support desk');
+    expect((await channelOf(id))?.label).toBe('Support desk');
+    const audit = await AuditLogModel.findOne({
+      action: 'whatsapp.channel_renamed',
+      'target.id': id,
+    }).lean();
+    expect(audit?.actor.platform).toBe(true);
+    expect(
+      (
+        await request(app())
+          .patch(`/api/v1/admin/whatsapp/channels/${id}`)
+          .set(bearer(superadmin.token))
+          .send({ label: '' })
+      ).status,
+    ).toBe(422);
+    const profile = await request(app())
+      .patch(`/api/v1/admin/whatsapp/channels/${id}/profile`)
+      .set(bearer(superadmin.token))
+      .send({ about: 'We reply fast', email: 'help@example.com' });
+    expect(profile.status).toBe(200);
+    expect(profile.body.data).toMatchObject({ about: 'We reply fast', email: 'help@example.com' });
+    const read = await request(app())
+      .get(`/api/v1/admin/whatsapp/channels/${id}/profile`)
+      .set(bearer(superadmin.token));
+    expect(read.body.data.about).toBe('We reply fast');
+    expect(
+      await AuditLogModel.countDocuments({ action: 'whatsapp.profile_updated', 'target.id': id }),
+    ).toBe(1);
+  });
+
+  it('delete: a connected number is disconnected first, leaves every list, audit both sides', async () => {
+    const { id, ids, signup } = await connect();
+    w.fake.calls.length = 0;
+    const res = await request(app())
+      .delete(`/api/v1/admin/whatsapp/channels/${id}`)
+      .set(bearer(superadmin.token));
+    expect(res.status).toBe(200);
+    expect(res.body.data).toEqual({ id, deleted: true, disconnected: true });
+    expect(await w.fake.isRegistered(ids.phoneNumberId)).toBe(true);
+    const stored = await channelOf(id);
+    expect(stored?.status).toBe('disconnected');
+    expect(stored?.deletedAt).toBeInstanceOf(Date);
+    // no "disconnected by the platform team" email for a delete
+    expect(
+      emails.some((e) => e.template === 'whatsapp.admin_disconnected' && e.to === owner.user.email),
+    ).toBe(false);
+    const audits = await AuditLogModel.find({
+      action: 'whatsapp.channel_deleted',
+      'target.id': id,
+    }).lean();
+    expect(audits.map((a) => a.accountId.toString()).sort()).toEqual(
+      [acc.account._id.toString(), platform.account._id.toString()].sort(),
+    );
+    expect(audits.every((a) => a.actor.platform)).toBe(true);
+    expect((await w.svc.listChannels(acc.account._id)).items).toHaveLength(0);
+    const detail = await request(app())
+      .get(`/api/v1/admin/accounts/${acc.account._id.toString()}`)
+      .set(bearer(superadmin.token));
+    expect(detail.body.data.whatsappChannels).toHaveLength(0);
+    expect(
+      (
+        await request(app())
+          .delete(`/api/v1/admin/whatsapp/channels/${id}`)
+          .set(bearer(superadmin.token))
+      ).status,
+    ).toBe(404);
+    // a disconnected number: deleted without another disconnect
+    const other = await connect();
+    await w.svc.disconnect(acc.account._id, other.id, userActor(owner.user._id));
+    const again = await request(app())
+      .delete(`/api/v1/admin/whatsapp/channels/${other.id}`)
+      .set(bearer(superadmin.token));
+    expect(again.body.data).toEqual({ id: other.id, deleted: true, disconnected: false });
+    // connecting the same number again brings the record back
+    const back = await w.svc.connect({
+      accountId: acc.account._id,
+      actor: userActor(owner.user._id),
+      mode: 'cloud_api',
+      code: codeFor(signup),
+    });
+    expect(back.channel.id).toBe(id);
+    expect((await channelOf(id))?.deletedAt).toBeNull();
   });
 
   it('manual connect with a token; refused without access to the WABA; suspended accounts refused', async () => {

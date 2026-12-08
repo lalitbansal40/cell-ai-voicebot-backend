@@ -436,16 +436,6 @@ registry.registerPath({
   request: { params: ChannelParams },
   responses: { 200: ok(WhatsAppChannelSchema), ...writes },
 });
-registry.registerPath({
-  method: 'delete',
-  path: `${base}/channels/{id}`,
-  tags,
-  summary:
-    'Delete a disconnected number from the list (whatsapp.manage) — history stays; 409 WHATSAPP_CHANNEL_NOT_READY unless disconnected',
-  security: bearer,
-  request: { params: ChannelParams },
-  responses: { 200: ok(z.object({ id: z.string(), deleted: z.literal(true) })), ...writes },
-});
 
 // ── Meta-facing (public) ────────────────────────────────────────────────────
 const metaTags = ['Meta callbacks'];
@@ -722,6 +712,30 @@ registry.registerPath({
   security: bearer,
   request: { params: ChannelParams, ...json(AdminDisconnectBody) },
   responses: { 200: ok(WhatsAppChannelSchema), ...admin, 404: errors[404], 422: errors[422] },
+});
+registry.registerPath({
+  method: 'patch',
+  path: '/api/v1/admin/whatsapp/channels/{id}',
+  tags: adminTags,
+  summary:
+    'Rename a number of any account — the name in this app (audited; not while impersonating)',
+  security: bearer,
+  request: { params: ChannelParams, ...json(RenameChannelBody) },
+  responses: { 200: ok(WhatsAppChannelSchema), ...admin, 404: errors[404], 422: errors[422] },
+});
+registry.registerPath({
+  method: 'delete',
+  path: '/api/v1/admin/whatsapp/channels/{id}',
+  tags: adminTags,
+  summary:
+    'Delete a number of any account, connected or not — an active number is disconnected first (never deregistered at Meta); it leaves every list, its history stays; audited in both accounts',
+  security: bearer,
+  request: { params: ChannelParams },
+  responses: {
+    200: ok(z.object({ id: z.string(), deleted: z.literal(true), disconnected: z.boolean() })),
+    ...admin,
+    404: errors[404],
+  },
 });
 registry.registerPath({
   method: 'patch',

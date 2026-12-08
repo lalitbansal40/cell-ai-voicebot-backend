@@ -124,9 +124,6 @@ describe('/whatsapp API', () => {
           (await request(app()).post(`${base}/channels/${id}/${action}`).set(bearer(t))).status,
         ).toBe(403);
       }
-      expect((await request(app()).delete(`${base}/channels/${id}`).set(bearer(t))).status).toBe(
-        403,
-      );
       expect(
         (
           await request(app())
@@ -182,14 +179,12 @@ describe('/whatsapp API', () => {
       .query({ status: 'connected' })
       .set(bearer(admin));
     expect(filtered.body.data.items).toHaveLength(0);
-    const deleted = await request(app()).delete(`${base}/channels/${id}`).set(bearer(admin));
-    expect(deleted.status).toBe(200);
-    expect(deleted.body.data).toEqual({ id, deleted: true });
-    const all = await request(app()).get(`${base}/channels`).set(bearer(admin));
-    expect(all.body.data.items).toHaveLength(0);
-    expect((await request(app()).get(`${base}/channels/${id}`).set(bearer(admin))).status).toBe(
+    // deleting a number is for superadmins only (/admin/whatsapp/channels/:id)
+    expect((await request(app()).delete(`${base}/channels/${id}`).set(bearer(admin))).status).toBe(
       404,
     );
+    const all = await request(app()).get(`${base}/channels`).set(bearer(admin));
+    expect(all.body.data.items).toHaveLength(1);
   });
 
   it('signup errors surface as API errors', async () => {

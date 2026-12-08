@@ -2,6 +2,7 @@ import type { Request } from 'express';
 import { Types } from 'mongoose';
 
 import type { Env } from '../../config/env';
+import type { MetaBusinessProfileUpdate } from '../../core/meta';
 import {
   AccountModel,
   DEFAULT_ACCOUNT_WHATSAPP,
@@ -28,6 +29,7 @@ import { getWhatsAppSolutionId, setWhatsAppSolutionId } from './embedded-signup-
 import type { WhatsAppJobs } from './jobs';
 import type { MetaCallingInput } from './meta-calling.service';
 import type { PartnerActor } from './partner-api.service';
+import { getBusinessProfile, updateBusinessProfile } from './profile.service';
 import type { WhatsAppService } from './whatsapp.service';
 
 export interface WhatsAppAdminDeps {
@@ -194,7 +196,10 @@ export const accountWhatsApp = async (accountId: Types.ObjectId) => {
       whatsapp?: { metaPayer?: MetaPayer };
       whatsappBilling?: AccountWhatsAppBilling | null;
     }>(),
-    WhatsAppChannelModel.find({ accountId }).sort({ createdAt: -1 }).lean<WhatsAppChannelDoc[]>(),
+    // a deleted number is gone for everyone (its record stays for history)
+    WhatsAppChannelModel.find({ accountId, deletedAt: null })
+      .sort({ createdAt: -1 })
+      .lean<WhatsAppChannelDoc[]>(),
   ]);
   return {
     whatsappBilling: {
@@ -262,6 +267,71 @@ export const adminDisconnect = async (
     new Types.ObjectId(requireAuth(req).accountId),
   );
   return view;
+};
+
+/* ── Superadmin: edit / delete any number ──────────────────────────────── */
+
+const liveChannel = async (channelId: string): Promise<WhatsAppChannelDoc> => {
+  if (!Types.ObjectId.isValid(channelId)) throw new NotFoundError('WhatsApp number not found');
+  const channel = await WhatsAppChannelModel.findOne({
+    _id: new Types.ObjectId(channelId),
+    deletedAt: null,
+  }).lean<WhatsAppChannelDoc>();
+  if (!channel) throw new NotFoundError('WhatsApp number not found');
+  return channel;
+};
+
+/** Superadmin renames a number of any account (the name in this app; Meta is not called). */
+export const adminRenameChannel = async (
+  req: Request,
+  deps: WhatsAppAdminDeps,
+  channelId: string,
+  label: string,
+) => {
+  const channel = await liveChannel(channelId);
+  return deps.service.rename(channel.accountId, channelId, label, platformActor(req));
+};
+
+/** Superadmin reads a number's WhatsApp business profile (connected / restricted only). */
+export const adminGetBusinessProfile = async (deps: WhatsAppAdminDeps, channelId: string) => {
+  const channel = await liveChannel(channelId);
+  return getBusinessProfile(deps.ctx, channel.accountId, channelId);
+};
+
+/** Superadmin edits a number's WhatsApp business profile at Meta (or through the partner). */
+export const adminUpdateBusinessProfile = async (
+  req: Request,
+  deps: WhatsAppAdminDeps,
+  channelId: string,
+  fields: MetaBusinessProfileUpdate,
+) => {
+  const channel = await liveChannel(channelId);
+  return updateBusinessProfile(deps.ctx, channel.accountId, channelId, fields, platformActor(req));
+};
+
+/**
+ * Superadmin deletes a number of any account, connected or not: an active number is
+ * disconnected first (same as Disconnect: never deregistered at Meta, no owner email),
+ * then it leaves every list. The record stays for history; audit on both accounts.
+ */
+export const adminDeleteChannel = async (
+  req: Request,
+  deps: WhatsAppAdminDeps,
+  channelId: string,
+) => {
+  const channel = await liveChannel(channelId);
+  const actor = platformActor(req);
+  const disconnected = channel.status !== 'disconnected';
+  if (disconnected) await deps.service.disconnect(channel.accountId, channelId, actor);
+  const result = await deps.service.remove(channel.accountId, channelId, actor);
+  await auditChannel(
+    { ...channel, status: 'disconnected' },
+    'whatsapp.channel_deleted',
+    actor,
+    { byAdmin: true, disconnected, accountId: channel.accountId.toString() },
+    new Types.ObjectId(requireAuth(req).accountId),
+  );
+  return { ...result, disconnected };
 };
 
 /* ── PN: managed numbers over the Pinnacle partner API ─────────────────── */

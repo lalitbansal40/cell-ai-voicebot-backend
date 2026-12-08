@@ -223,6 +223,8 @@ describe('OpenAPI coverage', () => {
       '/api/v1/admin/whatsapp/events',
       '/api/v1/admin/whatsapp/events/{id}/replay',
       '/api/v1/admin/whatsapp/channels/{id}/disconnect',
+      '/api/v1/admin/whatsapp/channels/{id}',
+      '/api/v1/admin/whatsapp/channels/{id}/profile',
       '/api/v1/admin/accounts/{id}/whatsapp-billing',
       '/api/v1/admin/accounts/{id}/whatsapp/manual-connect',
       '/api/v1/dev/meta/webhooks',
