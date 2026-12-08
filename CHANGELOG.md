@@ -13,6 +13,10 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ### Fixed
 
+- **Business profile of a managed number: "Meta returned an error"** — 2026-12-08
+  - The profile answer had to be exactly `{ data: [profile] }`; a partner relaying `{ data: profile }` or the bare profile was refused as an unexpected answer. All three shapes are read now (an empty `data` is "no profile yet").
+  - Profile read / save / photo errors carry Meta's or Pinnacle's own words (`META_API_ERROR` / `WA_PROVIDER_ERROR` details) instead of "code N".
+
 - **Outgoing WhatsApp call on a managed number: no audio either way (WCE live)** — 2026-12-04
   - Meta sends `connect` (the SDP answer) right after the connect request. With call events from Meta and the request through Pinnacle, that webhook arrived before Pinnacle's reply gave us the call id. It found no owner and was dropped, so the call was answered with no media.
   - Business-initiated events with no owner are kept for 2 minutes (`call:wa:early:{waCallId}`) and replayed once the outgoing call knows its id. Timeline: `early_events`; a Meta answer that can't be applied shows as `answer_failed` (with the SDP shape).

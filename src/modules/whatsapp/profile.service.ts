@@ -13,6 +13,7 @@ import { AppError, NotFoundError, ValidationError } from '../../shared/errors/ap
 
 import { auditChannel, markNeedsReconnect, type WaActor } from './channel-status';
 import { clientFor, openSecret, type WhatsAppContext } from './context';
+import { metaApiError } from './errors';
 
 const CACHE_SEC = 300;
 const cacheKey = (channelId: string) => `wa-profile-${channelId}`;
@@ -43,15 +44,15 @@ const metaCall = async <T>(
   ctx: WhatsAppContext,
   channel: WhatsAppChannelDoc,
   fn: () => Promise<T>,
+  op: string,
 ) => {
   try {
     return await fn();
   } catch (err) {
     if (isMetaApiError(err)) {
       if (err.tokenInvalid) await markNeedsReconnect(ctx, channel);
-      throw new AppError('META_API_ERROR', undefined, [
-        { path: 'meta', message: `code ${String(err.code)}` },
-      ]);
+      // Meta's / the partner's own words reach the panel (they were hidden behind "code N")
+      throw metaApiError(err, op);
     }
     throw err;
   }
@@ -66,8 +67,11 @@ export const getBusinessProfile = async (
   const cached = await ctx.redis.get(cacheKey(channelId));
   const { channel, token, phoneNumberId } = await access(ctx, accountId, channelId);
   if (cached) return JSON.parse(cached) as MetaBusinessProfile;
-  const profile = await metaCall(ctx, channel, () =>
-    clientFor(ctx, channel).getBusinessProfile(token, phoneNumberId),
+  const profile = await metaCall(
+    ctx,
+    channel,
+    () => clientFor(ctx, channel).getBusinessProfile(token, phoneNumberId),
+    'profile_get',
   );
   await ctx.redis.set(cacheKey(channelId), JSON.stringify(profile), 'EX', CACHE_SEC);
   return profile;
@@ -82,8 +86,11 @@ export const updateBusinessProfile = async (
   actor: WaActor,
 ): Promise<MetaBusinessProfile> => {
   const { channel, token, phoneNumberId } = await access(ctx, accountId, channelId);
-  await metaCall(ctx, channel, () =>
-    clientFor(ctx, channel).updateBusinessProfile(token, phoneNumberId, fields),
+  await metaCall(
+    ctx,
+    channel,
+    () => clientFor(ctx, channel).updateBusinessProfile(token, phoneNumberId, fields),
+    'profile_update',
   );
   await ctx.redis.del(cacheKey(channelId));
   await auditChannel(channel, 'whatsapp.profile_updated', actor, {
@@ -149,8 +156,12 @@ export const updateProfilePhoto = async (
     ]);
   }
   const { channel, token } = await access(ctx, accountId, channelId);
-  const handle = await metaCall(ctx, channel, () =>
-    clientFor(ctx, channel).uploadProfilePhoto(token, bytes, png ? 'image/png' : 'image/jpeg'),
+  const handle = await metaCall(
+    ctx,
+    channel,
+    () =>
+      clientFor(ctx, channel).uploadProfilePhoto(token, bytes, png ? 'image/png' : 'image/jpeg'),
+    'profile_photo',
   );
   return updateBusinessProfile(ctx, accountId, channelId, { profilePictureHandle: handle }, actor);
 };

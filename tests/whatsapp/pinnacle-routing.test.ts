@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { Types } from 'mongoose';
 import { beforeEach, describe, expect, it } from 'vitest';
 
+import { partnerFailed } from '../../src/core/meta/fake-pinnacle';
 import { ConversationModel, type ConversationDoc } from '../../src/db/models/conversation.model';
 import { MessageModel } from '../../src/db/models/message.model';
 import {
@@ -168,6 +169,18 @@ describe('per-channel routing (PN D7)', () => {
       expect.arrayContaining(['getBusinessProfile', 'updateBusinessProfile']),
     );
     onlyViaPinnacle('listTemplates', 'getBusinessProfile', 'updateBusinessProfile');
+  });
+
+  it("a refused business profile carries the partner's own words", async () => {
+    world.w.pinnacle.failNext('getBusinessProfile', partnerFailed('Profile not available'));
+    await world.w.redis.del(`wa-profile-${state.channel._id.toString()}`);
+    const err = (await getBusinessProfile(
+      world.w.ctx,
+      state.acc.account._id,
+      state.channel._id.toString(),
+    ).catch((e: unknown) => e)) as { code: string; details: { message: string }[] };
+    expect(err.code).toBe('WA_PROVIDER_ERROR');
+    expect(err.details[0]?.message).toContain('Profile not available');
   });
 
   it('TPL: an API-key template create submits through Pinnacle', async () => {

@@ -158,6 +158,22 @@ describe('Pinnacle client — relayed Graph paths', () => {
     });
   });
 
+  it('business profile: Meta shape, { data: profile }, bare profile and empty data', async () => {
+    const c = client();
+    const row = { about: 'Hi', email: 'a@b.co', websites: ['https://x.io'], vertical: 'RETAIL' };
+    for (const body of [{ data: [row] }, { data: row }, row]) {
+      stub.next(json(200, body));
+      expect(await c.getBusinessProfile(KEY, PHONE)).toMatchObject({
+        about: 'Hi',
+        email: 'a@b.co',
+        websites: ['https://x.io'],
+        vertical: 'RETAIL',
+      });
+    }
+    stub.next(json(200, { data: [] }));
+    expect(await c.getBusinessProfile(KEY, PHONE)).toMatchObject({ about: null, websites: [] });
+  });
+
   it('calls go to the voice host with the same bodies', async () => {
     const c = client();
     stub.next(json(200, fixture('graph-call-connect.json')));

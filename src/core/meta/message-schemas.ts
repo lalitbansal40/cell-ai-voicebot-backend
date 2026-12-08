@@ -36,21 +36,32 @@ export const toMediaUrl = (raw: z.infer<typeof mediaUrlSchema>): MetaMediaUrl =>
   };
 };
 
-export const businessProfileSchema = z.looseObject({
-  data: z
-    .array(
-      z.looseObject({
-        about: optStr,
-        address: optStr,
-        description: optStr,
-        email: optStr,
-        profile_picture_url: optStr,
-        websites: z.array(z.string()).nullish(),
-        vertical: optStr,
-      }),
-    )
-    .min(1),
+const profileRow = z.looseObject({
+  about: optStr,
+  address: optStr,
+  description: optStr,
+  email: optStr,
+  profile_picture_url: optStr,
+  websites: z.array(z.string()).nullish(),
+  vertical: optStr,
 });
+const PROFILE_KEYS = ['about', 'address', 'description', 'email', 'websites', 'vertical'];
+
+/**
+ * Meta answers `{ data: [profile] }`. Partners (Pinnacle) may relay `{ data: profile }`
+ * or the bare profile — all become `{ data: [profile] }`; an empty `data` is "no profile yet".
+ */
+export const businessProfileSchema = z.preprocess(
+  (raw) => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
+    const obj = raw as Record<string, unknown>;
+    if (Array.isArray(obj.data)) return obj;
+    if (obj.data && typeof obj.data === 'object') return { ...obj, data: [obj.data] };
+    if (PROFILE_KEYS.some((k) => k in obj)) return { data: [obj] };
+    return obj;
+  },
+  z.looseObject({ data: z.array(profileRow) }),
+);
 
 export const toBusinessProfile = (
   raw: z.infer<typeof businessProfileSchema>,
