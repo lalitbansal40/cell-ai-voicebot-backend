@@ -400,6 +400,32 @@ describe('Pinnacle client — extras', () => {
     expect(last()).toMatchObject({ method: 'GET', path: '/v3/getuserdetails' });
   });
 
+  it('getUserDetails: rows without ids, a single row, a bare list; else the mismatch is named', async () => {
+    const row = {
+      whatsapp_business_account_id: WABA,
+      wanumber: 919921447944,
+      phone_number_id: PHONE,
+    };
+    const number = { wabaId: WABA, phoneNumberId: PHONE, displayPhoneNumber: '919921447944' };
+    const pending = { whatsapp_business_account_id: WABA, wanumber: null, phone_number_id: null };
+    stub.next(json(200, { code: 200, status: 'SUCCESS', data: [pending, row] }));
+    expect(await client().getUserDetails(KEY)).toEqual([
+      { wabaId: WABA, phoneNumberId: '', displayPhoneNumber: null },
+      number,
+    ]);
+    for (const body of [{ data: row }, [row]]) {
+      stub.next(json(200, body));
+      expect(await client().getUserDetails(KEY)).toEqual([number]);
+    }
+    stub.next(json(200, { code: 200, status: 'SUCCESS', data: 'private-value' }));
+    const err = (await client()
+      .getUserDetails(KEY)
+      .catch((e: unknown) => e)) as Error;
+    expect(err).toMatchObject({ type: 'invalid_response' });
+    expect(err.message).toMatch(/^Unexpected Meta response \(user\.details\): data — .*array/);
+    expect(err.message).not.toContain('private-value');
+  });
+
   it('setWebhook / getWebhook', async () => {
     const c = client();
     stub.next(json(200, { code: '200', status: 'Success', message: 'configured' }));

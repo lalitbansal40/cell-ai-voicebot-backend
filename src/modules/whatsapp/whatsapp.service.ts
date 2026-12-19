@@ -12,6 +12,7 @@ import {
   type MetaPhoneSummary,
   type MetaWaba,
   type PinnacleClient,
+  type PinnacleUserNumber,
 } from '../../core/meta';
 import { isDuplicateKeyError } from '../../db/errors';
 import { AccountModel, DEFAULT_ACCOUNT_WHATSAPP } from '../../db/models/account.model';
@@ -1150,6 +1151,29 @@ export const createWhatsAppService = (ctx: WhatsAppContext, hooks: WhatsAppServi
   /** A partner error as the API answers it (balance / unsupported / refused / Meta's). */
   const partnerError = (err: unknown): unknown => (isMetaApiError(err) ? metaApiError(err) : err);
 
+  /**
+   * Is the number on this key? `getuserdetails` says so; when its answer can't be read or has
+   * rows without ids, the WABA's own number list (read with the same key) decides.
+   */
+  const numberOnKey = async (
+    pin: PinnacleClient,
+    apiKey: string,
+    wabaId: string,
+    phoneNumberId: string,
+    matches: (n: PinnacleUserNumber) => boolean,
+  ): Promise<boolean> => {
+    try {
+      const numbers = await pin.getUserDetails(apiKey);
+      if (numbers.some(matches)) return true;
+      if (numbers.every((n) => n.wabaId && n.phoneNumberId)) return false;
+    } catch (err) {
+      if (!isMetaApiError(err) || err.type !== 'invalid_response') throw err;
+      log().warn({ wabaId, why: err.message }, 'whatsapp: partner key details not readable');
+    }
+    const onWaba = await pin.listPhoneNumbers(apiKey, wabaId);
+    return onWaba.some((p) => p.id === phoneNumberId);
+  };
+
   /** The key must be valid and list this number of this WABA. */
   const checkKey = async (
     pin: PinnacleClient,
@@ -1157,16 +1181,20 @@ export const createWhatsAppService = (ctx: WhatsAppContext, hooks: WhatsAppServi
     wabaId: string,
     phoneNumberId: string,
   ) => {
-    let numbers;
+    let found: boolean;
     try {
-      numbers = await pin.getUserDetails(apiKey);
+      found = await numberOnKey(
+        pin,
+        apiKey,
+        wabaId,
+        phoneNumberId,
+        (n) => n.phoneNumberId === phoneNumberId && n.wabaId === wabaId,
+      );
     } catch (err) {
       if (isMetaApiError(err) && err.tokenInvalid) throw new AppError('PINNACLE_KEY_INVALID');
       throw partnerError(err);
     }
-    if (!numbers.some((n) => n.phoneNumberId === phoneNumberId && n.wabaId === wabaId)) {
-      throw new AppError('PINNACLE_NUMBER_NOT_ON_KEY');
-    }
+    if (!found) throw new AppError('PINNACLE_NUMBER_NOT_ON_KEY');
   };
 
   /**
@@ -1291,8 +1319,14 @@ export const createWhatsAppService = (ctx: WhatsAppContext, hooks: WhatsAppServi
     const now = nowOf(ctx);
     const phoneNumberId = channel.phoneNumberId ?? '';
     try {
-      const numbers = await pin.getUserDetails(key);
-      if (!numbers.some((n) => n.phoneNumberId === phoneNumberId)) {
+      const found = await numberOnKey(
+        pin,
+        key,
+        channel.wabaId,
+        phoneNumberId,
+        (n) => n.phoneNumberId === phoneNumberId,
+      );
+      if (!found) {
         return await markNeedsReconnect(ctx, channel, PROVIDER_NUMBER_MISSING, actor);
       }
       const secret = webhookSecretOf(channel);

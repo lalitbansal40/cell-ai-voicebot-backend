@@ -13,6 +13,11 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ### Fixed
 
+- **Add managed number: "Unexpected Meta response (user.details)"** — 2026-12-19
+  - One number without its ids (or any other small difference) in Pinnacle's `getuserdetails` answer refused the whole key check. Rows without ids, a single row and a bare list are read now.
+  - When the answer still can't be read, or has rows without ids, the WABA's own number list (read with the same key) decides — when adding a number, replacing its key and in the health check.
+  - "Unexpected Meta response" errors name the fields and types that didn't fit (never their values).
+
 - **Business profile of a managed number: "Meta returned an error"** — 2026-12-08
   - The profile answer had to be exactly `{ data: [profile] }`; a partner relaying `{ data: profile }` or the bare profile was refused as an unexpected answer. All three shapes are read now (an empty `data` is "no profile yet").
   - Profile read / save / photo errors carry Meta's or Pinnacle's own words (`META_API_ERROR` / `WA_PROVIDER_ERROR` details) instead of "code N".

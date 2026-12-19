@@ -127,14 +127,17 @@ export const networkError = (timedOut: boolean): MetaApiError =>
     tokenInvalid: false,
   });
 
-/** A 2xx answer that isn't JSON or doesn't match the expected shape. */
-export const invalidResponse = (status: number, what: string): MetaApiError =>
+/**
+ * A 2xx answer that isn't JSON or doesn't match the expected shape. `why` names the fields
+ * and types that didn't fit — never their values.
+ */
+export const invalidResponse = (status: number, what: string, why?: string): MetaApiError =>
   new MetaApiError({
     status,
     code: null,
     subcode: null,
     type: 'invalid_response',
-    message: `Unexpected Meta response (${what})`,
+    message: `Unexpected Meta response (${what})${why ? `: ${why}` : ''}`.slice(0, 300),
     fbtraceId: null,
     retryable: status >= 500,
     tokenInvalid: false,

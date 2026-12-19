@@ -250,7 +250,7 @@ export const createGraphTransport = (options: GraphTransportOptions) => {
       try {
         json = JSON.parse(text);
       } catch {
-        throw res.ok ? invalidResponse(res.status, req.op) : failed(res.status, null);
+        throw res.ok ? invalidResponse(res.status, req.op, 'not JSON') : failed(res.status, null);
       }
     }
     if (
@@ -261,7 +261,16 @@ export const createGraphTransport = (options: GraphTransportOptions) => {
       throw failed(res.status, json);
     }
     const parsed = req.schema.safeParse(json);
-    if (!parsed.success) throw invalidResponse(res.status, req.op);
+    if (!parsed.success) {
+      // paths and types only (zod's messages carry no values)
+      const why = text
+        ? parsed.error.issues
+            .slice(0, 3)
+            .map((i) => `${i.path.map(String).join('.') || 'answer'} — ${i.message}`)
+            .join('; ')
+        : 'empty answer';
+      throw invalidResponse(res.status, req.op, why);
+    }
     return parsed.data;
   };
 

@@ -25,7 +25,7 @@ import { isMetaApiError, type MetaClient, type MetaUploadFile } from './types';
  * (`getuserdetails`) and the callback URL (`setwebhook` / `getwebhook`).
  */
 
-/** One number an API key may use (`getuserdetails`). */
+/** One number an API key may use (`getuserdetails`); an id the partner left out is `''`. */
 export interface PinnacleUserNumber {
   wabaId: string;
   phoneNumberId: string;
@@ -122,17 +122,37 @@ const PROFILE_FIELDS = [
   'vertical',
 ].join(',');
 
-const userDetailsSchema = z.looseObject({
-  data: z
-    .array(
-      z.looseObject({
-        whatsapp_business_account_id: z.union([z.string(), z.number()]).transform(String),
-        phone_number_id: z.union([z.string(), z.number()]).transform(String),
-        wanumber: z.string().nullish(),
-      }),
-    )
-    .default([]),
-});
+const looseId = z
+  .union([z.string(), z.number()])
+  .nullish()
+  .transform((v) => (v === null || v === undefined ? '' : String(v).trim()));
+
+/**
+ * Documented: `{ data: [{ whatsapp_business_account_id, wanumber, phone_number_id }] }`.
+ * One row without its ids must not hide the key's other numbers; a bare list and a single
+ * row are read too. Anything else stays `invalid_response`.
+ */
+const userDetailsSchema = z.preprocess(
+  (raw) => {
+    if (Array.isArray(raw)) return { data: raw as unknown[] };
+    if (!raw || typeof raw !== 'object') return raw;
+    const { data } = raw as { data?: unknown };
+    return data && typeof data === 'object' && !Array.isArray(data)
+      ? { ...raw, data: [data] }
+      : raw;
+  },
+  z.looseObject({
+    data: z
+      .array(
+        z.looseObject({
+          whatsapp_business_account_id: looseId,
+          phone_number_id: looseId,
+          wanumber: z.union([z.string(), z.number()]).nullish(),
+        }),
+      )
+      .default([]),
+  }),
+);
 
 const setWebhookSchema = z.looseObject({
   status: z.string().optional(),
@@ -419,7 +439,7 @@ export const createPinnacleClient = (options: PinnacleClientOptions): PinnacleCl
       return raw.data.map((d) => ({
         wabaId: d.whatsapp_business_account_id,
         phoneNumberId: d.phone_number_id,
-        displayPhoneNumber: d.wanumber ?? null,
+        displayPhoneNumber: d.wanumber ? String(d.wanumber) : null,
       }));
     },
 
