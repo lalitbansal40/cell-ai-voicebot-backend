@@ -488,6 +488,9 @@ describe('Pinnacle client — errors', () => {
     await expect(client().getUserDetails(KEY)).rejects.toMatchObject({ tokenInvalid: true });
     stub.next(failed('Invalid apikey supplied'));
     await expect(client().getUserDetails(KEY)).rejects.toMatchObject({ tokenInvalid: true });
+    // seen live 2026-12-19 on add managed number
+    stub.next(failed('Authentication failed'));
+    await expect(client().getUserDetails(KEY)).rejects.toMatchObject({ tokenInvalid: true });
   });
 
   it('other failed bodies → provider_error with the message', async () => {

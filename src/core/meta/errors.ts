@@ -493,7 +493,7 @@ export const PROVIDER_ERROR_TYPES = {
 
 const BALANCE_LOW = /insufficient\s+balance|low\s+balance/i;
 const KEY_INVALID =
-  /invalid.{0,20}(api\s*key|apikey|token)|unauthori[sz]ed|api\s*key.{0,20}(invalid|not\s+found|expired)/i;
+  /invalid.{0,20}(api\s*key|apikey|token)|unauthori[sz]ed|authenticat(e|ion)\s+failed|api\s*key.{0,20}(invalid|not\s+found|expired)/i;
 
 /** Pinnacle's own failure body: `{ code, status: "failed" | "error", message }`. */
 export const isPinnacleFailureBody = (json: unknown): boolean => {

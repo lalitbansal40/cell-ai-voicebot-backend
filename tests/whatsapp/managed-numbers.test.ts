@@ -3,6 +3,7 @@ import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import type { FakeManagedNumber } from '../../src/core/meta';
 import { invalidResponse } from '../../src/core/meta/errors';
+import { partnerFailed } from '../../src/core/meta/fake-pinnacle';
 import { AuditLogModel } from '../../src/db/models/audit-log.model';
 import {
   WhatsAppChannelModel,
@@ -122,13 +123,21 @@ describe('add a managed number (PN-T5)', () => {
     expect(res.body.data.channel.statusReason.code).toBe('partner_credit_line_pending');
   });
 
-  it("key details that can't be read: the WABA's number list decides", async () => {
+  it("key details that can't be read: the number and its WABA read with the key decide", async () => {
     const unreadable = () => invalidResponse(200, 'user.details', 'data — expected array');
     const num = await seed();
     w.pinnacle.failNext('getUserDetails', unreadable());
+    w.pinnacle.calls.length = 0;
     const res = await add(num);
     expect(res.status).toBe(201);
     expect(res.body.data.outcome).toBe('connected');
+    // the WABA's number list may be closed to a managed key: not used
+    expect(w.pinnacle.calls.map((c) => c.op)).not.toContain('listPhoneNumbers');
+    // the partner refuses the number lookup (not the key) → not on this key
+    const c = await seed();
+    w.pinnacle.failNext('getUserDetails', unreadable());
+    w.pinnacle.failNext('getPhoneNumber', partnerFailed('Phone number not found'));
+    expect((await add(c)).body.error.code).toBe('PINNACLE_NUMBER_NOT_ON_KEY');
     // still refused: a number of another WABA, and a key the partner rejects
     const a = await seed();
     const b = await seed();

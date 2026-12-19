@@ -15,7 +15,8 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 - **Add managed number: "Unexpected Meta response (user.details)"** — 2026-12-19
   - One number without its ids (or any other small difference) in Pinnacle's `getuserdetails` answer refused the whole key check. Rows without ids, a single row and a bare list are read now.
-  - When the answer still can't be read, or has rows without ids, the WABA's own number list (read with the same key) decides — when adding a number, replacing its key and in the health check.
+  - When the answer still can't be read, or has rows without ids, the number and its WABA read with the same key decide — when adding a number, replacing its key and in the health check. (The first version used the WABA's number list, which Pinnacle may close to a managed key.)
+  - Pinnacle's "Authentication failed" counts as a rejected key (`PINNACLE_KEY_INVALID`, "The partner rejected this API key.") instead of a generic partner error.
   - "Unexpected Meta response" errors name the fields and types that didn't fit (never their values).
 
 - **Business profile of a managed number: "Meta returned an error"** — 2026-12-08

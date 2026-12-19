@@ -1153,7 +1153,9 @@ export const createWhatsAppService = (ctx: WhatsAppContext, hooks: WhatsAppServi
 
   /**
    * Is the number on this key? `getuserdetails` says so; when its answer can't be read or has
-   * rows without ids, the WABA's own number list (read with the same key) decides.
+   * rows without ids, the number and its WABA read with the same key decide (the reads every
+   * managed number uses; the WABA's number list may be closed to a key). A rejected key stays
+   * a rejected key; any other refusal there means "not on this key".
    */
   const numberOnKey = async (
     pin: PinnacleClient,
@@ -1170,8 +1172,23 @@ export const createWhatsAppService = (ctx: WhatsAppContext, hooks: WhatsAppServi
       if (!isMetaApiError(err) || err.type !== 'invalid_response') throw err;
       log().warn({ wabaId, why: err.message }, 'whatsapp: partner key details not readable');
     }
-    const onWaba = await pin.listPhoneNumbers(apiKey, wabaId);
-    return onWaba.some((p) => p.id === phoneNumberId);
+    try {
+      const phone = await pin.getPhoneNumber(apiKey, phoneNumberId);
+      if (phone.id !== phoneNumberId) return false;
+      await pin.getWaba(apiKey, wabaId);
+      return true;
+    } catch (err) {
+      if (
+        !isMetaApiError(err) ||
+        err.tokenInvalid ||
+        err.type === 'network' ||
+        err.type === 'timeout'
+      ) {
+        throw err;
+      }
+      log().warn({ wabaId, why: err.message }, 'whatsapp: partner refused the number lookup');
+      return false;
+    }
   };
 
   /** The key must be valid and list this number of this WABA. */
