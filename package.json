@@ -76,7 +76,7 @@
     }
   },
   "dependencies": {
-    "@asteasolutions/zod-to-openapi": "^9.1.0",
-    "zod": "^4.6.5"
+    "@asteasolutions/zod-to-openapi": "^9.3.0",
+    "zod": "^4.6.7"
   }
 }
