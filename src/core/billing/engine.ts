@@ -1090,6 +1090,58 @@ export const chargeWhatsAppLate = async (input: {
   });
 };
 
+/**
+ * JS: Meta billed the Pinnacle Joint Solution credit line for messages our per-message
+ * charges did not cover (sent outside NotifyNow). A direct captured debit that may take the
+ * balance below 0 (Meta billed already); the caller's key names the new recovered total, so
+ * a rerun with the same total replays.
+ */
+export const chargeWhatsAppOutsideUsage = async (input: {
+  accountId: Types.ObjectId | string;
+  amountMicros: number;
+  idempotencyKey: string;
+  breakdown: LedgerBreakdown;
+  ref: LedgerRef;
+  note: string;
+}): Promise<EngineResult> => {
+  const accountId = oid(input.accountId);
+  const amount = assertMicros(input.amountMicros);
+  if (amount <= 0) throw new RangeError('Charge must be positive');
+  const key = input.idempotencyKey;
+  await getOrCreateWallet(accountId);
+  return raceSafe(accountId, key, async () => {
+    const out = await run(accountId, async (session) => {
+      const existing = await findByKey(accountId, key, session);
+      if (existing) return replay(accountId, [existing], session);
+      const month = await accountMonth(accountId, session);
+      const wallet = await updateWallet(
+        accountId,
+        session,
+        moneyPipeline(month, { balance: -amount, whatsapp: amount }),
+      );
+      if (!wallet) throw new NotFoundError('Wallet not found');
+      assertMicros(wallet.balanceMicros, { allowNegative: true });
+      const entry = await insertRow(session, {
+        accountId,
+        type: 'whatsapp_charge',
+        direction: 'debit',
+        status: 'captured',
+        amountMicros: amount,
+        balanceAfterMicros: wallet.balanceMicros,
+        breakdown: { ...input.breakdown, kind: 'whatsapp' },
+        ref: input.ref,
+        idempotencyKey: key,
+        note: input.note.slice(0, 300),
+      });
+      return {
+        result: { entries: [entry], wallet, replay: false },
+        change: change(accountId, wallet, -amount, 0),
+      };
+    });
+    return finish(out);
+  });
+};
+
 // ──────────────────────── WhatsApp calls (Phase 12) ────────────────────────
 
 /** The root row of a WhatsApp call hold (never a Phase 7 call hold or a message hold). */

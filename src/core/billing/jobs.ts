@@ -15,6 +15,8 @@ export interface BillingJobData {
   'billing.whatsapp_call_reap_holds': Record<string, never>;
   /** Phase 12 — Meta's late call durations beside the time we charged. */
   'billing.whatsapp_call_reconcile': Record<string, never>;
+  /** JS — Meta's bill on the Joint Solution credit line beyond our message charges → wallets. */
+  'billing.whatsapp_joint_usage': Record<string, never>;
 }
 
 export type BillingJobName = keyof BillingJobData;
@@ -29,6 +31,7 @@ export const BILLING_JOB_NAMES = [
   'billing.whatsapp_reconcile',
   'billing.whatsapp_call_reap_holds',
   'billing.whatsapp_call_reconcile',
+  'billing.whatsapp_joint_usage',
 ] as const satisfies readonly BillingJobName[];
 
 export const isBillingJobName = (value: string): value is BillingJobName =>
@@ -45,6 +48,8 @@ export const BILLING_SCHEDULES = [
   { name: 'billing.whatsapp_reconcile', pattern: '30 21 * * *' },
   { name: 'billing.whatsapp_call_reap_holds', pattern: '*/15 * * * *' },
   { name: 'billing.whatsapp_call_reconcile', pattern: '10 * * * *' },
+  // hourly; works every `usageEveryHours` of the Joint Solution setting (default 6 h)
+  { name: 'billing.whatsapp_joint_usage', pattern: '25 * * * *' },
 ] as const satisfies readonly { name: BillingJobName; pattern: string }[];
 
 /** Enqueues billing jobs — the API depends on this interface, not on BullMQ. */

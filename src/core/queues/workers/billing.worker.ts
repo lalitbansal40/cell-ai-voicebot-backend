@@ -2,6 +2,7 @@ import type { Job, Queue, Worker } from 'bullmq';
 
 import { purgeNotifications } from '../../../modules/notifications/notifications.service';
 import type { WhatsAppContext } from '../../../modules/whatsapp/context';
+import { runJointUsage } from '../../../modules/whatsapp-billing/joint-usage';
 import { runWhatsAppReconcile } from '../../../modules/whatsapp-billing/reconcile';
 import {
   reapWhatsAppCallHolds,
@@ -54,6 +55,8 @@ export const BILLING_JOB_HANDLERS: BillingJobHandlers = {
     ctx.whatsapp ? runWhatsAppReconcile(ctx.whatsapp) : Promise.resolve({ skipped: true }),
   'billing.whatsapp_call_reap_holds': () => reapWhatsAppCallHolds(),
   'billing.whatsapp_call_reconcile': () => reconcileWhatsAppCalls(),
+  'billing.whatsapp_joint_usage': (_data, ctx) =>
+    ctx.whatsapp ? runJointUsage(ctx.whatsapp) : Promise.resolve({ skipped: true }),
 };
 
 export const processBillingJob =
