@@ -13,6 +13,7 @@ import { JOINT_FAILED_REASON, JOINT_SUSPENDED_REASON } from './billing-setup';
 import { auditChannel, numberName, SYSTEM_ACTOR, transition, type WaActor } from './channel-status';
 import { jointConsoleOf, nowOf, type WhatsAppContext } from './context';
 import { alertJointKeyInvalid, alertJointShareFailed } from './joint-alerts';
+import { releaseJointLock, takeJointLock, type JointLock } from './joint-locks';
 import { getJointSolutionSettings, jointConsoleKey } from './joint-solution-config';
 
 const VIA = 'pinnacle_joint' as const;
@@ -22,10 +23,17 @@ const PAUSABLE = new Set(['connecting', 'connected', 'restricted', 'action_neede
 
 /** One share sweep at a time (a slow console must not let the next tick overlap). */
 export const JOINT_SHARE_LOCK = 'wa:joint-share:lock';
-const SWEEP_LOCK_MS = 10 * MINUTE;
+/**
+ * A sweep takes no new number after `SWEEP_BUDGET_MS`; one number in flight then needs at
+ * most a share (15 s timeout) plus its setup resume (a few Meta calls), so the lock's TTL
+ * stays above the worst case (50 × 15 s shares alone would be 12.5 min).
+ */
+const SWEEP_BUDGET_MS = 20 * MINUTE;
+const SWEEP_LOCK_MS = 30 * MINUTE;
 /** One relay / share per number at a time (the sweep and Share now never race). */
 const channelLock = (id: Types.ObjectId | string) => `wa:joint-share:ch:${id.toString()}`;
-const CHANNEL_LOCK_MS = 2 * MINUTE;
+/** Relay + share (15 s timeouts each) + the setup resume, with room to spare. */
+const CHANNEL_LOCK_MS = 10 * MINUTE;
 
 export interface JointCreditLineDeps {
   /** Continues the number's setup from the billing step (Retry setup). */
@@ -49,14 +57,9 @@ export interface JointShareSweepResult {
 export const createJointCreditLineService = (ctx: WhatsAppContext, deps: JointCreditLineDeps) => {
   const log = () => getLogger();
 
-  /** Redis NX lock; Redis down → no lock (the conditional writes still keep rows right). */
-  const lock = async (key: string, ms: number): Promise<boolean> => {
-    const res = await ctx.redis.set(key, String(Date.now()), 'PX', ms, 'NX').catch(() => 'OK');
-    return res === 'OK';
-  };
-  const unlock = async (key: string) => {
-    await ctx.redis.del(key).catch(() => 0);
-  };
+  /** Token locks: only the holder releases (an expired lock taken again stays put). */
+  const lock = (key: string, ms: number) => takeJointLock(ctx.redis, key, ms);
+  const unlock = (held: JointLock) => releaseJointLock(ctx.redis, held);
 
   const load = async (channelId: string): Promise<WhatsAppChannelDoc> => {
     if (!Types.ObjectId.isValid(channelId)) throw new NotFoundError('WhatsApp number not found');
@@ -193,17 +196,19 @@ export const createJointCreditLineService = (ctx: WhatsAppContext, deps: JointCr
       resumed: 0,
       stopped: null,
     };
-    if (!(await lock(JOINT_SHARE_LOCK, SWEEP_LOCK_MS))) {
-      return { ...result, stopped: 'locked' };
-    }
+    const held = await lock(JOINT_SHARE_LOCK, SWEEP_LOCK_MS);
+    if (!held) return { ...result, stopped: 'locked' };
     try {
-      return await sweepLocked(result);
+      return await sweepLocked(result, Date.now() + SWEEP_BUDGET_MS);
     } finally {
-      await unlock(JOINT_SHARE_LOCK);
+      await unlock(held);
     }
   };
 
-  const sweepLocked = async (result: JointShareSweepResult): Promise<JointShareSweepResult> => {
+  const sweepLocked = async (
+    result: JointShareSweepResult,
+    deadline: number,
+  ): Promise<JointShareSweepResult> => {
     const settings = await getJointSolutionSettings();
     const key = jointConsoleKey(ctx, settings);
     const now = nowOf(ctx);
@@ -226,14 +231,15 @@ export const createJointCreditLineService = (ctx: WhatsAppContext, deps: JointCr
       log().warn({ due: due.length }, 'whatsapp joint: share skipped (no console key)');
     }
     for (const channel of key ? due : []) {
+      if (Date.now() > deadline) break; // the rest waits for the next sweep
       if (!channel.businessId) {
         result.failed += 1;
         await markShareFailed(channel, "the WhatsApp account's business id is unknown");
         continue;
       }
       // Share now may hold this number right now: leave it to the next sweep
-      const held = channelLock(channel._id);
-      if (!(await lock(held, CHANNEL_LOCK_MS))) continue;
+      const held = await lock(channelLock(channel._id), CHANNEL_LOCK_MS);
+      if (!held) continue;
       let saved: WhatsAppChannelDoc | null = null;
       try {
         await jointConsoleOf(ctx).shareCreditLine(key ?? '', {
@@ -271,6 +277,7 @@ export const createJointCreditLineService = (ctx: WhatsAppContext, deps: JointCr
       .limit(WHATSAPP_JOINT_LIMITS.shareBatch)
       .lean<WhatsAppChannelDoc[]>();
     for (const channel of stuck) {
+      if (Date.now() > deadline) break;
       if (await resume(channel, SYSTEM_ACTOR)) result.resumed += 1;
     }
     if (result.due || result.resumed) log().info({ ...result }, 'whatsapp joint: share sweep');
@@ -297,8 +304,8 @@ export const createJointCreditLineService = (ctx: WhatsAppContext, deps: JointCr
         "The WhatsApp account's business id or phone number id is unknown — Sync the number first.",
       );
     }
-    const held = channelLock(channel._id);
-    if (!(await lock(held, CHANNEL_LOCK_MS))) {
+    const held = await lock(channelLock(channel._id), CHANNEL_LOCK_MS);
+    if (!held) {
       throw new ConflictError(
         'CONFLICT_INVALID_STATE',
         'The credit line of this number is being shared right now — refresh in a minute.',
