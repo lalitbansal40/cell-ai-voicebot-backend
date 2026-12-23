@@ -24,6 +24,7 @@ import { getLogger } from '../../shared/logger';
 import type { InboxContext } from '../inbox/context';
 import { upsertConversation } from '../inbox/conversation-store';
 import { sendMessage } from '../inbox/outbound.service';
+import { creditLineInactive } from '../whatsapp/credit-line-gate';
 import type { CallPermissionsService } from '../whatsapp-calling/permissions.service';
 
 import { variablesFor, type VariantInfo } from './audience';
@@ -77,7 +78,9 @@ const pauseReasonOf = (
   channel: WhatsAppChannelDoc | null,
   variants: VariantInfo[],
 ): WaCampaignPauseReason | null => {
-  if (!channel || channel.status !== 'connected') return 'channel_down';
+  if (!channel || channel.status !== 'connected' || creditLineInactive(channel)) {
+    return 'channel_down';
+  }
   if (channel.qualityRating === 'RED') return 'quality_red';
   if (variants.some((v) => v.status !== 'APPROVED')) return 'template_paused';
   return null;

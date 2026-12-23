@@ -7,6 +7,7 @@ import type { ErrorCode } from '../../shared/errors/error-codes';
 import { accountFacts } from '../campaigns/campaigns.service';
 import { canDialAt, effectiveWindow, nextWindowStart } from '../campaigns/window';
 import { isPhoneOnDnd } from '../contacts/contacts.service';
+import { creditLineInactive } from '../whatsapp/credit-line-gate';
 
 import { activeRestrictions, bicCountryBlocked } from './availability';
 import type { PermissionPanel } from './permissions.service';
@@ -51,6 +52,8 @@ export const checkDial = async (input: DialGuardInput): Promise<DialGuardResult>
   const calling = channel.calling ?? defaultCalling();
   // 1. the number
   if (!input.whatsappEnabled) return no('WHATSAPP_CALLING_DISABLED', 'whatsapp_off');
+  // JS: business-initiated calls are billed on the credit line too
+  if (creditLineInactive(channel)) return no('WA_CREDIT_LINE_INACTIVE', 'credit_line_inactive');
   if (channel.status !== 'connected' && channel.status !== 'action_needed') {
     return no('WHATSAPP_CHANNEL_NOT_READY', 'not_connected');
   }

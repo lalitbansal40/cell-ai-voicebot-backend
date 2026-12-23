@@ -154,6 +154,7 @@ export const skipReasonOf = (
     case 'CALL_CAPACITY':
       return { kind: 'capacity' };
     case 'WHATSAPP_CHANNEL_NOT_READY':
+    case 'WA_CREDIT_LINE_INACTIVE':
       return { kind: 'skip', reason: 'channel_down' };
     case 'WHATSAPP_CALLING_DISABLED':
     case 'WHATSAPP_CALLING_UNAVAILABLE':

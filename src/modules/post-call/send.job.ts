@@ -29,6 +29,8 @@ const REASON_OF: Record<string, PostCallSkipReason> = {
   TEMPLATE_NOT_APPROVED: 'template_not_approved',
   TEMPLATE_PAUSED: 'template_not_approved',
   WHATSAPP_CHANNEL_NOT_READY: 'no_number',
+  // JS: the number's Joint Solution credit line isn't active
+  WA_CREDIT_LINE_INACTIVE: 'no_number',
 };
 
 /** Marketing blocks name the cause in `details[0].message`. */

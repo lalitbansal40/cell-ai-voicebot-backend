@@ -37,6 +37,7 @@ import {
   prepareTemplateSend,
   type PreparedTemplate,
 } from '../templates/send.service';
+import { assertCreditLineActive, creditLineInactive } from '../whatsapp/credit-line-gate';
 import {
   holdMessageCharge,
   releaseMessageCharge,
@@ -98,6 +99,8 @@ export const assertCanSend = async (
   const channel = await WhatsAppChannelModel.findById(
     conversation.channelId,
   ).lean<WhatsAppChannelDoc>();
+  // JS: the single shared send guard — a Joint Solution number without an active credit line
+  assertCreditLineActive(channel);
   if (!channel || !SENDABLE.has(channel.status)) throw new AppError('WHATSAPP_CHANNEL_NOT_READY');
   if (conversation.blocked) throw new AppError('WHATSAPP_RECIPIENT_BLOCKED');
   // a template is business-initiated: an opt-out outlives erasure
@@ -788,7 +791,7 @@ export const queueSystemText = async (
   const channel = await WhatsAppChannelModel.findById(
     conversation.channelId,
   ).lean<WhatsAppChannelDoc>();
-  if (!channel) return null;
+  if (!channel || creditLineInactive(channel)) return null;
   // our confirmations are service messages too: held like replies (key by the new id)
   const id = new Types.ObjectId();
   let charge: MessageCharge | null;
