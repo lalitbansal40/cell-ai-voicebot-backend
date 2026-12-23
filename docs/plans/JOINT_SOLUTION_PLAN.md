@@ -1,6 +1,7 @@
 # Pinnacle Joint Solution credit line (JS) — plan
 
-Written 23 Dec 2026. Source: Pinnacle "Joint Solution APIs new" (owner's PDF).
+Written 23 Dec 2026, updated after QA review (final rules). Source: Pinnacle "Joint
+Solution APIs new" (owner's PDF).
 
 ## Goal
 
@@ -10,16 +11,19 @@ Pinnacle's console APIs. Every Graph API call (ours, or the customer's own) is b
 credit line; we bill the customer's wallet:
 
 - per message, as today (hold → capture in `billing-hook.ts`), and
-- every few hours we fetch Meta's bill (`pricing_analytics`) and charge the wallet for
-  anything Meta billed that our per-message charges did not cover (sends outside our platform).
+- every few hours we fetch Meta's bill (`pricing_analytics`) and charge the wallet for paid
+  messages Meta billed beyond the ones we sent (sends outside our platform), crediting back
+  when Meta lowers a day's bill.
 
 The superadmin turns the feature on/off, stores Pinnacle's console API key, and can share,
 disable (suspend) and enable the credit line per number.
 
-**Numbers already onboarded keep working exactly as today.** Managed (Pinnacle relay) numbers,
-Meta-direct numbers with `creditLine.status` `attached` / admin-confirmed, and customer-pays
-numbers are not touched. JS applies only to a Meta-direct, platform-payer channel whose
-billing step runs while JS is enabled and whose credit line is not already attached.
+**Numbers already onboarded keep working exactly as today.** Migration 0034 stamps every
+existing non-Pinnacle row `creditLine.via: 'platform_meta'` (platform- or customer-paid,
+attached or not), so none of them can ever take the joint path, even after a later payer
+switch; managed (Pinnacle relay) numbers are untouched. JS applies only to a Meta-direct,
+platform-payer row created after the migration (`via` null) whose billing step runs while JS
+is enabled and whose credit line is not attached.
 
 ## Pinnacle's steps (from the PDF) → where they live
 
@@ -53,12 +57,12 @@ Pinnacle's console answers: treat HTTP 2xx with a body `status` of `failed|failu
 Console base URL: constant `https://consolev1.pinbot.ai` (fake client in tests, same pattern
 as `fake-pinnacle.ts`).
 
-### Channel `creditLine` additions (migration `0034-joint-credit-line.ts`, defaults only)
+### Channel `creditLine` additions (migration `0034-joint-credit-line.ts`)
 
 ```ts
 creditLine: {
   ...existing,
-  via: 'platform_meta' | 'pinnacle_joint' | null;   // null for every existing row
+  via: 'platform_meta' | 'pinnacle_joint' | null;   // existing non-Pinnacle rows: platform_meta; new rows: null
   relayedAt: Date|null;
   sharedAt: Date|null;
   suspendedAt: Date|null;
@@ -72,18 +76,25 @@ creditLine: {
 
 ### Collection `whatsappJointUsage` (one row per account × WABA × UTC day × category)
 
-`{ accountId, wabaId, day: 'YYYY-MM-DD', category, metaVolume, metaCostMicros,
-capturedMicros, recoveredMicros, chargedPriceMicros, lastFetchedAt }`, unique on
-`(accountId, wabaId, day, category)`.
+`{ accountId, wabaId, day: 'YYYY-MM-DD', category, metaVolume, metaCostMicros, ourVolume,
+outsideVolume, capturedMicros, targetMicros, recoveredMicros, seq, lastFetchedAt }`, unique on
+`(accountId, wabaId, day, category)`. The money truth is the ledger (entries with ref `usage` /
+`wa-joint:{waba}:{day}:{category}`); `recoveredMicros` mirrors their net and `seq` counts them.
+
+Messages gain `sentAt` (when Meta accepted our send; set by `send.job.ts`).
 
 ## Behaviour
 
 ### Billing step (`billing-setup.ts`)
 
-Order inside `setupBilling` for `provider !== 'pinnacle'`, `metaPayer === 'platform'`:
+Order inside `setupBilling` (`provider !== 'pinnacle'`):
 
-1. `creditLine.status === 'attached'` → unchanged (skip).
-2. JS enabled and key set → **joint path**:
+1. `creditLine.via === 'pinnacle_joint'` → **joint path**, before the payer check: a joint
+   row stays joint and platform-paid (Retry setup never re-reads the account payer for it)
+   and never becomes `not_needed`.
+2. `metaPayer === 'customer'` → `not_needed` (keeps `via`).
+3. `creditLine.status === 'attached'` → unchanged (skip).
+4. `via` null (created after the migration), JS enabled and key set → **joint path**:
    - not relayed → relay (step 2); success → `{ via:'pinnacle_joint', status:'pending_share',
 relayedAt: now, error:null }` and `fail = { code:'credit_line_pending', message:'The credit
 line is being set up. This takes about 5 minutes.', step:'billing' }` (channel shows
@@ -91,17 +102,29 @@ line is being set up. This takes about 5 minutes.', step:'billing' }` (channel s
    - relayed, `status === 'pending_share'` → same pending fail (the job shares it).
    - `status === 'suspended'` → `fail = { code:'credit_line_suspended', message:'WhatsApp
 billing for this number is paused by support.', step:'billing' }`.
-   - relay error → `status:'failed'`, `fail = { code:'credit_line_failed', … partner words }`.
-3. else → existing BSP path (`META_CREDIT_LINE_ID`) unchanged.
+   - relay error (or no key / no business id) → `status:'failed'`, `fail = { code:
+'credit_line_failed' | 'credit_line_not_configured', message: "WhatsApp billing for this
+number couldn't be activated. Support has been told." }` — owners never see Pinnacle's name
+     or words (those stay in `creditLine.error`, superadmin only); support gets a platform bell.
+   - relayed and `status === 'failed'` (every share attempt failed) → the same failed reason;
+     Retry setup / the health pass never restart it — only superadmin **Share now** does.
+5. else → existing BSP path (`META_CREDIT_LINE_ID`); success stamps `via: 'platform_meta'`.
+
+Admin confirm (`confirmCreditLine`) on a joint row → 409 ("use Share now instead").
 
 ### Job `whatsapp.joint_share` (repeat every 2 min, worker of the WhatsApp/billing queue)
 
 For channels `creditLine.via:'pinnacle_joint', status:'pending_share', relayedAt ≤ now − delay`
-(limit 50, oldest first): call share (step 3). Success → `status:'attached', sharedAt, at,
+(limit 50, oldest first): call share (step 3). One sweep at a time and one share per number
+at a time (sweep and Share now): Redis locks with a random token, released only by their
+holder (Lua compare-and-delete); sweep lock 30 min with a 20 min work budget, number lock
+10 min. Success → `status:'attached', sharedAt, at,
 error:null`, audit `whatsapp.credit_line_attached` `{ via:'pinnacle_joint' }`, then **resume
 setup** from the billing step (same function as Retry setup; it continues to registration and
 connects the number). Failure → `attempts+1`, `error`; after 5 attempts → `status:'failed'`,
-platform notification. Key invalid → stop, notify platform once.
+platform notification. Key invalid → stop, notify platform once. A pause that races the share
+wins, but `sharedAt` is recorded (the share happened at Pinnacle), so Resume goes straight to
+`attached` and usage billing covers it.
 
 ### Sending gate
 
@@ -123,39 +146,62 @@ active."). Find the single shared send guard (channel status check) and add it t
 
 ### Bill fetch → wallet (`billing.whatsapp_joint_usage`, every `usageEveryHours`, default 6 h)
 
-For each distinct `(accountId, wabaId)` with a `pinnacle_joint` channel ever attached:
+Gate: atomic `SET wa:joint-usage:gate NX PX (usageEveryHours − 5 min)`; run lock
+`wa:joint-usage:lock` (token, 60 min, 40 min work budget).
 
-1. `meta.getPricingAnalytics(token, waba, start = today−2 UTC, end = now)` (same call as
-   `reconcile.ts`).
-2. Per day × category: `metaCostMicros` from Meta; `capturedMicros` = sum of our
-   `billing.metaCostMicros` for captured / late-charged messages of that WABA's channels that
-   day/category (same query as reconcile).
-3. `uncoveredMeta = max(0, metaCost − captured)`; `price = uncoveredMeta × (1 + markup of the
-account's WhatsApp pricing)` (use `pricing.service.ts`; fixed-price accounts: use the
-   per-message fixed price × uncovered volume).
-4. `delta = price − recoveredMicros` (row so far). `delta > 0` → wallet charge with
-   `allowNegative`, idempotency key `wa-joint-usage:{accountId}:{wabaId}:{day}:{category}:{newRecoveredMicros}`,
-   ledger breakdown `kind:'whatsapp', waCategory, metaCostMicros, markupMicros`, description
-   "WhatsApp messages sent outside NotifyNow (Meta bill, {day})". Update the row.
-   Balance below zero after the charge → bell `wallet.whatsapp_late_charge`-style notice.
-   Never refund (negative deltas are logged only).
-5. Pinnacle numbers and non-JS channels are skipped. Errors per WABA are counted, not thrown.
+For each WABA with a `pinnacle_joint` channel whose line was relayed (`relayedAt` set,
+status attached / suspended / failed; managed numbers skipped):
+
+1. Billable days: closed UTC days only (≤ yesterday), from the first UTC midnight after
+   `sharedAt` (the share day was paid elsewhere), the last 4 closed days (a late charge after
+   the 72 h hold reaper still lands inside); one more day before them is used for netting
+   only. Never shared → nothing billable (platform alert if Meta bills paid volume anyway).
+2. `meta.getPricingAnalytics` with the `PHONE` dimension; only `REGULAR` points (free
+   customer-service / entry-point points carry no cost or volume). Costs parsed with
+   `Math.round(Number(cost) × 1e6)`; a non-finite cost → skipped + alert. Non-INR WABA →
+   skipped + alert (no charge).
+3. Each point goes to the account whose number it is, using only rows that held the number
+   on that day (`connectedAt ≤ end of day`, not disconnected / deleted before it), so a number
+   that moved to another account never takes (or refunds) the earlier account's days. A
+   number nobody held — or two accounts held — goes to the only joint account on the WABA,
+   if there is exactly one; otherwise that day is left as it is for everyone (no charge, no
+   correction) and support is alerted.
+4. Our volume per day × category: our outgoing messages of the account's numbers on the WABA
+   by send time (`sentAt`, else `at`), billing held / captured / late-charged (held counts as
+   covered; free pricing types excluded).
+5. Outside volume, by volume not cost (rate drift and Meta re-categorising one of our messages
+   are never "outside"): over the whole window per category, Meta − ours (the total excess
+   split over categories with a positive excess, whole messages), then put on the days where
+   Meta's count beat ours, in proportion — our surplus one day cancels Meta's excess the next.
+6. Target per (account, WABA, day, category) = outside volume × Meta's per-message cost of that
+   category and day × (1 + markup), or × the account's fixed price.
+7. `recovered` = net of the row's ledger entries (by ref). `delta = target − recovered`:
+   `> 0` → a `whatsapp_charge` debit (allowNegative); `< 0` → a `refund` credit "WhatsApp Meta
+   bill correction ({day})", never more than recovered. Key
+   `wa-joint-usage:{accountId}:{wabaId}:{day}:{category}:{seq}`; the usage row is written in
+   the same transaction, conditional on the `seq` read. Breakdown `metaCostMicros` /
+   `markupMicros` keep the row's ledger at the target's split (a correction gives back the
+   Meta cost it charged). Charge note "WhatsApp messages sent outside NotifyNow (Meta bill,
+   {day})"; after a real charge the account bell: "Meta billed WhatsApp messages that weren't
+   sent through NotifyNow ({days})".
+8. Spend reports net the corrections: wallet usage chart, reseller spend, analytics spend and
+   the WhatsApp margin report (whose billed amount includes the usage job's net).
 
 Superadmin report: `GET /admin/whatsapp/joint-usage?accountId&from&to` rows above +
-totals. The existing nightly reconcile keeps running unchanged.
+totals. The nightly reconcile keeps running (it now counts only REGULAR points).
 
 ## API (backend → frontend contract)
 
 All under `/api/v1/admin` (requirePlatformAdmin, `blockWhenImpersonating()` on writes):
 
-| Method | Path                                               | Body                                                                                                                         | Answer `data`                                                                                                                                                                       |
-| ------ | -------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| GET    | `/whatsapp/joint-solution`                         | —                                                                                                                            | `{ enabled, keyLast4                                                                                                                                                                | null, solutionId | null, currency, shareDelayMinutes, usageEveryHours }` |
-| PUT    | `/whatsapp/joint-solution`                         | `{ enabled?, apiKey?, currency?, shareDelayMinutes?, usageEveryHours? }` (apiKey: trimmed, no spaces, 8..512; `null` clears) | same as GET                                                                                                                                                                         |
-| POST   | `/whatsapp/channels/:id/joint-credit-line/share`   | —                                                                                                                            | channel admin row                                                                                                                                                                   |
-| POST   | `/whatsapp/channels/:id/joint-credit-line/disable` | `{ reason }` (3..200)                                                                                                        | channel admin row                                                                                                                                                                   |
-| POST   | `/whatsapp/channels/:id/joint-credit-line/enable`  | —                                                                                                                            | channel admin row                                                                                                                                                                   |
-| GET    | `/whatsapp/joint-usage`                            | query `accountId?`, `from?`, `to?` (YYYY-MM-DD, ≤ 92 days)                                                                   | `{ rows:[{accountId, accountName, wabaId, day, category, metaVolume, metaCostMicros, capturedMicros, recoveredMicros}], totals:{metaCostMicros, capturedMicros, recoveredMicros} }` |
+| Method | Path                                               | Body                                                                                                                         | Answer `data`                                                                                                                                                                                                               |
+| ------ | -------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| GET    | `/whatsapp/joint-solution`                         | —                                                                                                                            | `{ enabled, keyLast4                                                                                                                                                                                                        | null, solutionId | null, currency, shareDelayMinutes, usageEveryHours }` |
+| PUT    | `/whatsapp/joint-solution`                         | `{ enabled?, apiKey?, currency?, shareDelayMinutes?, usageEveryHours? }` (apiKey: trimmed, no spaces, 8..512; `null` clears) | same as GET                                                                                                                                                                                                                 |
+| POST   | `/whatsapp/channels/:id/joint-credit-line/share`   | —                                                                                                                            | channel admin row                                                                                                                                                                                                           |
+| POST   | `/whatsapp/channels/:id/joint-credit-line/disable` | `{ reason }` (3..200)                                                                                                        | channel admin row                                                                                                                                                                                                           |
+| POST   | `/whatsapp/channels/:id/joint-credit-line/enable`  | —                                                                                                                            | channel admin row                                                                                                                                                                                                           |
+| GET    | `/whatsapp/joint-usage`                            | query `accountId?`, `from?`, `to?` (YYYY-MM-DD, ≤ 92 days)                                                                   | `{ rows:[{accountId, accountName, wabaId, day, category, metaVolume, ourVolume, outsideVolume, metaCostMicros, capturedMicros, targetMicros, recoveredMicros}], totals:{metaCostMicros, capturedMicros, recoveredMicros} }` |
 
 The admin channel row (`accountWhatsApp` list) adds:
 `creditLineVia: 'platform_meta'|'pinnacle_joint'|null, creditLineRelayedAt, creditLineSharedAt,
@@ -196,8 +242,10 @@ Backend: fake console client (valid / invalid key / failure body); billing step 
 (relay → pending, suspended, failed, BSP path untouched when JS off, existing attached rows
 untouched); share job (delay respected, success resumes setup → connected, retries → failed);
 send gate; disable/enable/share routes (403 for non-superadmin, impersonation blocked);
-usage job (delta charging idempotent, no double charge on rerun, fixed-price accounts, negative
-wallet bell, skips non-JS and Pinnacle); settings route never returns the key.
+usage job (closed days from the day after the share, PHONE attribution per day, free points
+ignored, held-then-captured and send-time day boundaries, window netting, reversal credits,
+crash safety, fixed-price accounts, alerts, token locks, spend reports netted); settings
+route never returns the key; migration stamping.
 Frontend: settings card, row actions, usage table, owner texts.
 
 ## Out of scope / owner follow-ups
