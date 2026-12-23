@@ -9,7 +9,7 @@ import {
 import { AppError, ConflictError, NotFoundError } from '../../shared/errors/app-error';
 import { getLogger } from '../../shared/logger';
 
-import { JOINT_SUSPENDED_REASON } from './billing-setup';
+import { JOINT_FAILED_REASON, JOINT_SUSPENDED_REASON } from './billing-setup';
 import { auditChannel, numberName, SYSTEM_ACTOR, transition, type WaActor } from './channel-status';
 import { jointConsoleOf, nowOf, type WhatsAppContext } from './context';
 import { alertJointKeyInvalid, alertJointShareFailed } from './joint-alerts';
@@ -20,11 +20,12 @@ const MINUTE = 60_000;
 /** Channel statuses whose setup a pause stops (`action_needed` + `credit_line_suspended`). */
 const PAUSABLE = new Set(['connecting', 'connected', 'restricted', 'action_needed']);
 
-const JOINT_FAILED_REASON = (why: string) => ({
-  code: 'credit_line_failed',
-  message: `Couldn't set up the credit line: ${why}`.slice(0, 300),
-  step: 'billing' as const,
-});
+/** One share sweep at a time (a slow console must not let the next tick overlap). */
+export const JOINT_SHARE_LOCK = 'wa:joint-share:lock';
+const SWEEP_LOCK_MS = 10 * MINUTE;
+/** One relay / share per number at a time (the sweep and Share now never race). */
+const channelLock = (id: Types.ObjectId | string) => `wa:joint-share:ch:${id.toString()}`;
+const CHANNEL_LOCK_MS = 2 * MINUTE;
 
 export interface JointCreditLineDeps {
   /** Continues the number's setup from the billing step (Retry setup). */
@@ -36,7 +37,7 @@ export interface JointShareSweepResult {
   attached: number;
   failed: number;
   resumed: number;
-  stopped: 'key_missing' | 'key_invalid' | null;
+  stopped: 'key_missing' | 'key_invalid' | 'locked' | null;
 }
 
 /**
@@ -47,6 +48,15 @@ export interface JointShareSweepResult {
  */
 export const createJointCreditLineService = (ctx: WhatsAppContext, deps: JointCreditLineDeps) => {
   const log = () => getLogger();
+
+  /** Redis NX lock; Redis down → no lock (the conditional writes still keep rows right). */
+  const lock = async (key: string, ms: number): Promise<boolean> => {
+    const res = await ctx.redis.set(key, String(Date.now()), 'PX', ms, 'NX').catch(() => 'OK');
+    return res === 'OK';
+  };
+  const unlock = async (key: string) => {
+    await ctx.redis.del(key).catch(() => 0);
+  };
 
   const load = async (channelId: string): Promise<WhatsAppChannelDoc> => {
     if (!Types.ObjectId.isValid(channelId)) throw new NotFoundError('WhatsApp number not found');
@@ -130,7 +140,20 @@ export const createJointCreditLineService = (ctx: WhatsAppContext, deps: JointCr
       },
       { returnDocument: 'after' },
     ).lean<WhatsAppChannelDoc>();
-    if (!saved) return null;
+    if (!saved) {
+      // a pause won the race: it stays paused, but Pinnacle did share — record it so Resume
+      // goes straight to active and the usage job bills the WABA
+      await WhatsAppChannelModel.updateOne(
+        {
+          _id: channel._id,
+          'creditLine.via': VIA,
+          'creditLine.status': 'suspended',
+          'creditLine.sharedAt': null,
+        },
+        { $set: { 'creditLine.sharedAt': now } },
+      );
+      return null;
+    }
     await auditChannel(saved, 'whatsapp.credit_line_attached', actor, {
       via: VIA,
       metaPayer: saved.metaPayer,
@@ -156,7 +179,7 @@ export const createJointCreditLineService = (ctx: WhatsAppContext, deps: JointCr
     ).lean<WhatsAppChannelDoc>();
     if (!saved || !final) return;
     if (saved.status === 'action_needed') {
-      await transition(ctx, saved, 'action_needed', JOINT_FAILED_REASON(why), SYSTEM_ACTOR);
+      await transition(ctx, saved, 'action_needed', JOINT_FAILED_REASON, SYSTEM_ACTOR);
     }
     await alertJointShareFailed(numberName(saved), why);
   };
@@ -170,6 +193,17 @@ export const createJointCreditLineService = (ctx: WhatsAppContext, deps: JointCr
       resumed: 0,
       stopped: null,
     };
+    if (!(await lock(JOINT_SHARE_LOCK, SWEEP_LOCK_MS))) {
+      return { ...result, stopped: 'locked' };
+    }
+    try {
+      return await sweepLocked(result);
+    } finally {
+      await unlock(JOINT_SHARE_LOCK);
+    }
+  };
+
+  const sweepLocked = async (result: JointShareSweepResult): Promise<JointShareSweepResult> => {
     const settings = await getJointSolutionSettings();
     const key = jointConsoleKey(ctx, settings);
     const now = nowOf(ctx);
@@ -197,12 +231,17 @@ export const createJointCreditLineService = (ctx: WhatsAppContext, deps: JointCr
         await markShareFailed(channel, "the WhatsApp account's business id is unknown");
         continue;
       }
+      // Share now may hold this number right now: leave it to the next sweep
+      const held = channelLock(channel._id);
+      if (!(await lock(held, CHANNEL_LOCK_MS))) continue;
+      let saved: WhatsAppChannelDoc | null = null;
       try {
         await jointConsoleOf(ctx).shareCreditLine(key ?? '', {
           businessId: channel.businessId,
           wabaId: channel.wabaId,
           currency: settings.currency,
         });
+        saved = await markAttached(channel, SYSTEM_ACTOR, false);
       } catch (err) {
         if (!isMetaApiError(err)) throw err;
         if (err.tokenInvalid) {
@@ -214,8 +253,9 @@ export const createJointCreditLineService = (ctx: WhatsAppContext, deps: JointCr
         result.failed += 1;
         await markShareFailed(channel, err.message);
         continue;
+      } finally {
+        await unlock(held);
       }
-      const saved = await markAttached(channel, SYSTEM_ACTOR, false);
       if (!saved) continue;
       result.attached += 1;
       if (await resume(saved, SYSTEM_ACTOR)) result.resumed += 1;
@@ -239,7 +279,7 @@ export const createJointCreditLineService = (ctx: WhatsAppContext, deps: JointCr
 
   /** Superadmin Share now: relay (if not yet) + share at once (no delay), then resume setup. */
   const shareNow = async (channelId: string, actor: WaActor): Promise<WhatsAppChannelDoc> => {
-    let channel = await load(channelId);
+    const channel = await load(channelId);
     requireJoint(channel);
     if (channel.status === 'disconnected') {
       throw new ConflictError('CONFLICT_INVALID_STATE', 'This number is disconnected.');
@@ -257,13 +297,41 @@ export const createJointCreditLineService = (ctx: WhatsAppContext, deps: JointCr
         "The WhatsApp account's business id or phone number id is unknown — Sync the number first.",
       );
     }
+    const held = channelLock(channel._id);
+    if (!(await lock(held, CHANNEL_LOCK_MS))) {
+      throw new ConflictError(
+        'CONFLICT_INVALID_STATE',
+        'The credit line of this number is being shared right now — refresh in a minute.',
+      );
+    }
+    try {
+      return await shareLocked(channel, key, currency, actor);
+    } finally {
+      await unlock(held);
+    }
+  };
+
+  const shareLocked = async (
+    first: WhatsAppChannelDoc,
+    key: string,
+    currency: string,
+    actor: WaActor,
+  ): Promise<WhatsAppChannelDoc> => {
+    // re-read under the lock (the sweep may have shared it a moment ago)
+    let channel = await reload(first);
+    if (channel.creditLine.status === 'attached') {
+      throw new ConflictError('CONFLICT_INVALID_STATE', 'The credit line is already active.');
+    }
+    if (channel.creditLine.status === 'suspended') {
+      throw new ConflictError('CONFLICT_INVALID_STATE', 'Billing is paused — resume it first.');
+    }
     const partner = jointConsoleOf(ctx);
     if (!channel.creditLine.relayedAt) {
       try {
         await partner.relayEmbeddedDetails(key, {
           wabaId: channel.wabaId,
-          phoneNumberId: channel.phoneNumberId,
-          businessId: channel.businessId,
+          phoneNumberId: channel.phoneNumberId ?? '',
+          businessId: channel.businessId ?? '',
         });
       } catch (err) {
         if (!isMetaApiError(err)) throw err;

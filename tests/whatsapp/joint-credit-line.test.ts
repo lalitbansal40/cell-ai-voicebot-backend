@@ -25,6 +25,7 @@ import {
   creditLineInactive,
 } from '../../src/modules/whatsapp/credit-line-gate';
 import { JOINT_KEY_ALERT } from '../../src/modules/whatsapp/joint-alerts';
+import { JOINT_SHARE_LOCK } from '../../src/modules/whatsapp/joint-credit-line.service';
 import { saveJointSolutionSettings } from '../../src/modules/whatsapp/joint-solution-config';
 import { checkDial } from '../../src/modules/whatsapp-calling/dial-guard';
 import type { AppError } from '../../src/shared/errors/app-error';
@@ -62,6 +63,8 @@ beforeAll(async () => {
 beforeEach(async () => {
   fakeConsole.reset();
   await w.redis.del(JOINT_KEY_ALERT);
+  const alerts = await w.redis.keys('wa:joint*');
+  if (alerts.length) await w.redis.del(...alerts);
   await NotificationModel.deleteMany({ type: 'whatsapp.joint_credit_line_failed' });
   await PlatformSettingsModel.deleteOne({ key: 'whatsappJointSolution' });
   acc = await createTestAccount();
@@ -138,7 +141,8 @@ describe('billing step — joint path (JS)', () => {
     expect(result.outcome).toBe('connected');
     const ch = (await row(result.channel.id))!;
     expect(ch.creditLine.status).toBe('attached');
-    expect(ch.creditLine.via ?? null).toBeNull();
+    // the BSP attach stamps the row: it never moves to the joint path later
+    expect(ch.creditLine.via).toBe('platform_meta');
     expect(fakeConsole.calls).toHaveLength(0);
   });
 
@@ -164,7 +168,7 @@ describe('billing step — joint path (JS)', () => {
     expect(retried.outcome).toBe('connected');
     const kept = (await row(bsp.channel.id))?.creditLine;
     expect(kept?.status).toBe('attached');
-    expect(kept?.via ?? null).toBeNull();
+    expect(kept?.via).toBe('platform_meta');
     await AccountModel.updateOne(
       { _id: acc.account._id },
       { $set: { 'whatsapp.metaPayer': 'customer' } },
@@ -175,15 +179,19 @@ describe('billing step — joint path (JS)', () => {
     expect(fakeConsole.calls).toHaveLength(0);
   });
 
-  it('relay refused → failed with the partner words; an invalid key rings support once', async () => {
+  it('relay refused → failed (partner words for superadmins only); support is told; a bad key rings once', async () => {
     await jointOn();
     fakeConsole.failNext('relay', fakeConsoleFailure('WABA not eligible'));
     const failed = await connect();
     expect(failed.outcome).toBe('action_needed');
-    expect(failed.channel.statusReason).toMatchObject({
+    // owners never see Pinnacle's name or words
+    expect(failed.channel.statusReason).toEqual({
       code: 'credit_line_failed',
-      message: "Couldn't set up the credit line: WABA not eligible",
+      message: "WhatsApp billing for this number couldn't be activated. Support has been told.",
+      step: 'billing',
     });
+    expect(JSON.stringify(failed.channel)).not.toMatch(/pinnacle|not eligible/i);
+    expect(await platformBells()).toBe(1);
     expect((await row(failed.channel.id))?.creditLine).toMatchObject({
       via: 'pinnacle_joint',
       status: 'failed',
@@ -195,7 +203,108 @@ describe('billing step — joint path (JS)', () => {
     // the number keeps its token: never "needs reconnect" for a console key problem
     expect(bad.channel.status).toBe('action_needed');
     await connect();
+    expect(await platformBells()).toBe(2);
+  });
+
+  it('no console key for a new number: not configured (generic words), support told', async () => {
+    await jointOn();
+    const { channel } = await connect();
+    await WhatsAppChannelModel.updateOne(
+      { _id: channel.id },
+      { $set: { 'creditLine.relayedAt': null, 'creditLine.status': 'failed' } },
+    );
+    await saveJointSolutionSettings(
+      { ...DEFAULT_WHATSAPP_JOINT_SOLUTION_SETTINGS, enabled: false, consoleApiKeySealed: null },
+      null,
+    );
+    const retried = await w.svc.retrySetup(acc.account._id, channel.id, userActor(ownerId));
+    expect(retried.channel.statusReason).toMatchObject({
+      code: 'credit_line_not_configured',
+      message: "WhatsApp billing for this number couldn't be activated. Support has been told.",
+    });
     expect(await platformBells()).toBe(1);
+  });
+
+  it('a suspended / failed joint row stays joint (never not_needed) when the account switches to customer pays', async () => {
+    await jointOn();
+    const { channel } = await connect();
+    const admin = { ...userActor(), platform: true };
+    await w.svc.jointDisable(channel.id, 'Unpaid', admin);
+    await AccountModel.updateOne(
+      { _id: acc.account._id },
+      { $set: { 'whatsapp.metaPayer': 'customer' } },
+    );
+    await w.svc.retrySetup(acc.account._id, channel.id, userActor(ownerId));
+    const ch = (await row(channel.id))!;
+    expect(ch.metaPayer).toBe('platform');
+    expect(ch.creditLine).toMatchObject({ via: 'pinnacle_joint', status: 'suspended' });
+    expect(ch.statusReason?.code).toBe('credit_line_suspended');
+    await WhatsAppChannelModel.updateOne(
+      { _id: channel.id },
+      { $set: { 'creditLine.status': 'failed', metaPayer: 'customer' } },
+    );
+    await w.svc.retrySetup(acc.account._id, channel.id, userActor(ownerId));
+    const failed = (await row(channel.id))!;
+    expect(failed.metaPayer).toBe('platform');
+    expect(failed.creditLine).toMatchObject({ via: 'pinnacle_joint', status: 'failed' });
+    expect(failed.statusReason?.code).toBe('credit_line_failed');
+  });
+
+  it('a stamped existing row (platform_meta) keeps the BSP attach and admin confirm with JS on', async () => {
+    const { channel } = await connect();
+    await jointOn();
+    await WhatsAppChannelModel.updateOne(
+      { _id: channel.id },
+      {
+        $set: {
+          status: 'action_needed',
+          statusReason: { code: 'credit_line_failed', message: 'x', step: 'billing' },
+          'creditLine.status': 'failed',
+          'creditLine.via': 'platform_meta',
+          // admin confirm is for Meta numbers (the fake world connects `fake` ones)
+          provider: 'meta',
+        },
+      },
+    );
+    const admin = { ...userActor(), platform: true };
+    await w.svc.confirmCreditLine(channel.id, true, admin);
+    expect((await row(channel.id))?.creditLine).toMatchObject({
+      status: 'attached',
+      via: 'platform_meta',
+    });
+    // and Retry setup on a failed stamped row tries the BSP attach again, never Pinnacle
+    await WhatsAppChannelModel.updateOne(
+      { _id: channel.id },
+      {
+        $set: {
+          status: 'action_needed',
+          statusReason: { code: 'credit_line_failed', message: 'x', step: 'billing' },
+          'creditLine.status': 'failed',
+          provider: 'fake',
+        },
+      },
+    );
+    const retried = await w.svc.retrySetup(acc.account._id, channel.id, userActor(ownerId));
+    expect(retried.outcome).toBe('connected');
+    expect((await row(channel.id))?.creditLine).toMatchObject({
+      status: 'attached',
+      via: 'platform_meta',
+    });
+    expect(fakeConsole.calls).toHaveLength(0);
+  });
+
+  it('admin confirm refuses a joint row (use Share now)', async () => {
+    await jointOn();
+    const { channel } = await connect();
+    await WhatsAppChannelModel.updateOne(
+      { _id: channel.id },
+      { $set: { 'creditLine.status': 'failed' } },
+    );
+    const err = await failure(
+      w.svc.confirmCreditLine(channel.id, true, { ...userActor(), platform: true }),
+    );
+    expect(err).toMatchObject({ code: 'CONFLICT_INVALID_STATE', status: 409 });
+    expect(err?.message).toMatch(/Share now/);
   });
 });
 
@@ -246,16 +355,64 @@ describe('share job (JS)', () => {
     }
     const ch = (await row(channel.id))!;
     expect(ch.creditLine).toMatchObject({ status: 'failed', attempts: 5, error: 'try 5' });
-    expect(ch.statusReason).toMatchObject({ code: 'credit_line_failed', step: 'billing' });
+    expect(ch.statusReason).toEqual({
+      code: 'credit_line_failed',
+      message: "WhatsApp billing for this number couldn't be activated. Support has been told.",
+      step: 'billing',
+    });
     expect(await platformBells()).toBe(1);
     expect((await w.svc.jointShareSweep()).due).toBe(0);
-    // Retry setup starts the attempts again (no new relay)
+    // Retry setup / the health pass never restart a failed share
     await w.svc.retrySetup(acc.account._id, channel.id, userActor(ownerId));
-    expect((await row(channel.id))?.creditLine).toMatchObject({
-      status: 'pending_share',
-      attempts: 0,
-    });
+    await w.svc.syncChannel((await row(channel.id))!, userActor(ownerId));
+    expect((await row(channel.id))?.creditLine).toMatchObject({ status: 'failed', attempts: 5 });
+    expect((await w.svc.jointShareSweep()).due).toBe(0);
+    // only superadmin Share now starts again (no new relay)
+    const shared = await w.svc.jointShareNow(channel.id, { ...userActor(), platform: true });
+    expect(shared.creditLine).toMatchObject({ status: 'attached' });
     expect(fakeConsole.calls.filter((c) => c.op === 'relay')).toHaveLength(1);
+  });
+
+  it('one sweep at a time; Share now and the sweep never share one number together', async () => {
+    await jointOn();
+    const { channel } = await connect();
+    await relayedMinutesAgo(channel.id, 5);
+    await w.redis.set(JOINT_SHARE_LOCK, '1', 'PX', 60_000);
+    expect((await w.svc.jointShareSweep()).stopped).toBe('locked');
+    await w.redis.del(JOINT_SHARE_LOCK);
+    await w.redis.set(`wa:joint-share:ch:${channel.id}`, '1', 'PX', 60_000);
+    expect((await w.svc.jointShareSweep()).attached).toBe(0);
+    expect(
+      (await failure(w.svc.jointShareNow(channel.id, { ...userActor(), platform: true })))?.code,
+    ).toBe('CONFLICT_INVALID_STATE');
+    await w.redis.del(`wa:joint-share:ch:${channel.id}`);
+    expect((await w.svc.jointShareSweep()).attached).toBe(1);
+    expect(await w.redis.exists(JOINT_SHARE_LOCK)).toBe(0);
+  });
+
+  it('a pause racing the share wins, but sharedAt is recorded (resume → active)', async () => {
+    await jointOn();
+    const { channel } = await connect();
+    await relayedMinutesAgo(channel.id, 5);
+    const admin = { ...userActor(), platform: true };
+    const real = fakeConsole.shareCreditLine.bind(fakeConsole);
+    w.ctx.jointConsole = {
+      ...fakeConsole,
+      relayEmbeddedDetails: fakeConsole.relayEmbeddedDetails.bind(fakeConsole),
+      shareCreditLine: async (key, input) => {
+        await w.svc.jointDisable(channel.id, 'Paused meanwhile', admin);
+        return real(key, input);
+      },
+    };
+    try {
+      expect((await w.svc.jointShareSweep()).attached).toBe(0);
+    } finally {
+      w.ctx.jointConsole = fakeConsole;
+    }
+    const ch = (await row(channel.id))!;
+    expect(ch.creditLine.status).toBe('suspended');
+    expect(ch.creditLine.sharedAt).toBeInstanceOf(Date);
+    expect((await w.svc.jointEnable(channel.id, admin)).creditLine.status).toBe('attached');
   });
 
   it('an invalid console key stops the run without counting attempts', async () => {
