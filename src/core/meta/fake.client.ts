@@ -161,6 +161,8 @@ export interface FakeSentMessage {
   templateName?: string | null;
   pricingCategory?: string;
   billable?: boolean;
+  /** `regular` / `free_customer_service` / `free_entry_point` (JS: free points cost 0). */
+  pricingType?: string;
   at: string;
   /** Provider method entry, before asynchronous fake validation/storage. */
   attemptedAt: string;
@@ -525,6 +527,7 @@ export const createFakeMetaClient = ({
       templateName: payload.type === 'template' ? templateNameOf(payload) : null,
       pricingCategory: pricing.category,
       billable: pricing.billable,
+      pricingType: pricing.type,
       at: new Date().toISOString(),
       attemptedAt,
     } satisfies FakeSentMessage);
@@ -1434,14 +1437,23 @@ export const createFakeMetaClient = ({
       const sent = (await redis.lrange(key(`sent-${phoneId}`), 0, -1)).map(
         (raw) => JSON.parse(raw) as FakeSentMessage,
       );
-      const groups = new Map<string, { start: number; category: string; volume: number }>();
+      // like Meta with the PHONE dimension: one point per day × category × pricing type ×
+      // number; free (non-billable) sends are FREE_* points with cost 0
+      const groups = new Map<
+        string,
+        { start: number; category: string; type: string; volume: number }
+      >();
       for (const m of sent) {
         const at = Date.parse(m.at);
-        if (!m.billable || at < range.start.getTime() || at >= range.end.getTime()) continue;
+        if (at < range.start.getTime() || at >= range.end.getTime()) continue;
+        if (!m.billable && !m.pricingType) continue;
         const day = Math.floor(at / 86_400_000) * 86_400;
         const category = (m.pricingCategory ?? 'service').toUpperCase();
-        const k = `${String(day)}|${category}`;
-        const g = groups.get(k) ?? { start: day, category, volume: 0 };
+        const type = (
+          m.billable ? 'regular' : (m.pricingType ?? 'free_customer_service')
+        ).toUpperCase();
+        const k = `${String(day)}|${category}|${type}`;
+        const g = groups.get(k) ?? { start: day, category, type, volume: 0 };
         g.volume += 1;
         groups.set(k, g);
       }
@@ -1449,13 +1461,16 @@ export const createFakeMetaClient = ({
         start: g.start,
         end: g.start + 86_400,
         country: 'IN',
+        phone_number: digits(identity.phone),
         pricing_category: g.category,
-        pricing_type: 'REGULAR',
+        pricing_type: g.type,
         volume: g.volume,
         cost:
-          Math.round(
-            g.volume * (FAKE_RATES[g.category.toLowerCase()] ?? FAKE_DEFAULT_RATE) * 10_000,
-          ) / 10_000,
+          g.type === 'REGULAR'
+            ? Math.round(
+                g.volume * (FAKE_RATES[g.category.toLowerCase()] ?? FAKE_DEFAULT_RATE) * 10_000,
+              ) / 10_000
+            : 0,
       }));
       return toPricingPoints(
         pricingAnalyticsSchema.parse({

@@ -191,7 +191,7 @@ const TEMPLATE_FIELDS = [
 ].join(',');
 
 /** `pricing_analytics` dimensions (Meta: comma list, no brackets). */
-const PRICING_DIMENSIONS = 'PRICING_CATEGORY,PRICING_TYPE,COUNTRY';
+const PRICING_DIMENSIONS = 'PRICING_CATEGORY,PRICING_TYPE,COUNTRY,PHONE';
 
 const unix = (d: Date) => String(Math.floor(d.getTime() / 1000));
 

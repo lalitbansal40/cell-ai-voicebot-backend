@@ -55,7 +55,11 @@ const connect = async () => {
     outcome: 'finish',
   };
   const { accessToken } = await fake.exchangeCode(buildFakeCode(s));
-  return { token: accessToken, ids: fakeIds(s.businessName, s.phone) };
+  return {
+    token: accessToken,
+    ids: fakeIds(s.businessName, s.phone),
+    phoneDigits: s.phone.replace(/\D/g, ''),
+  };
 };
 
 const body = (name: string, over: Partial<MetaTemplateCreate> = {}): MetaTemplateCreate => ({
@@ -407,8 +411,8 @@ describe('fake Meta — pricing on statuses and template send knobs', () => {
     });
   });
 
-  it('pricing analytics aggregate the billable sends per day and category', async () => {
-    const { token, ids } = await connect();
+  it('pricing analytics: per day, category, pricing type and number (PHONE); free sends are FREE points', async () => {
+    const { token, ids, phoneDigits } = await connect();
     await fake.createTemplate(token, ids.wabaId, body('rep_instant', { category: 'MARKETING' }));
     for (const to of ['919000005001', '919000005002']) {
       await fake.sendMessage(token, ids.phoneNumberId, tpl(to, 'rep_instant'));
@@ -422,15 +426,27 @@ describe('fake Meta — pricing on statuses and template send knobs', () => {
       start: new Date(Date.now() - 86_400_000),
       end: new Date(Date.now() + 60_000),
     });
-    expect(points).toEqual([
-      expect.objectContaining({
-        category: 'marketing',
-        pricingType: 'regular',
-        country: 'IN',
-        volume: 2,
-        cost: 1.7262,
-      }),
-    ]);
+    expect(points).toHaveLength(2);
+    expect(points).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          category: 'marketing',
+          pricingType: 'regular',
+          country: 'IN',
+          phone: phoneDigits,
+          volume: 2,
+          cost: 1.7262,
+        }),
+        // the free customer-service reply: a point with no cost
+        expect.objectContaining({
+          category: 'service',
+          pricingType: 'free_customer_service',
+          phone: phoneDigits,
+          volume: 1,
+          cost: 0,
+        }),
+      ]),
+    );
     expect(
       await fake.getPricingAnalytics(token, ids.wabaId, {
         start: new Date(0),

@@ -56,6 +56,7 @@ const pricingPointSchema = z.looseObject({
   start: z.number(),
   end: z.number(),
   country: optStr,
+  phone_number: z.union([z.string(), z.number()]).nullish(),
   pricing_category: optStr,
   pricing_type: optStr,
   tier: optStr,
@@ -108,6 +109,10 @@ export const toPricingPoints = (raw: z.infer<typeof pricingAnalyticsSchema>): Me
       start: new Date(p.start * 1000),
       end: new Date(p.end * 1000),
       country: p.country ?? null,
+      phone:
+        p.phone_number === null || p.phone_number === undefined
+          ? null
+          : String(p.phone_number).replace(/\D/g, '') || null,
       category: p.pricing_category?.toLowerCase() ?? null,
       pricingType: p.pricing_type?.toLowerCase() ?? null,
       tier: p.tier ?? null,

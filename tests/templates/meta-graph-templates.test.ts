@@ -168,13 +168,14 @@ describe('Graph client — templates', () => {
     });
     expect(req()).toMatchObject({ method: 'GET', path: `/v26.0/${WABA}` });
     expect(req().query.fields).toBe(
-      `pricing_analytics.start(${String(Date.parse('2026-10-22T00:00:00Z') / 1000)}).end(${String(Date.parse('2026-10-23T00:00:00Z') / 1000)}).granularity(DAILY).dimensions(PRICING_CATEGORY,PRICING_TYPE,COUNTRY)`,
+      `pricing_analytics.start(${String(Date.parse('2026-10-22T00:00:00Z') / 1000)}).end(${String(Date.parse('2026-10-23T00:00:00Z') / 1000)}).granularity(DAILY).dimensions(PRICING_CATEGORY,PRICING_TYPE,COUNTRY,PHONE)`,
     );
     expect(points).toEqual([
       {
         start: new Date(1761091200 * 1000),
         end: new Date(1761177600 * 1000),
         country: 'IN',
+        phone: '919000000010',
         category: 'marketing',
         pricingType: 'regular',
         tier: '0:MAX',
@@ -182,6 +183,7 @@ describe('Graph client — templates', () => {
         cost: 10.36,
       },
       expect.objectContaining({
+        phone: null,
         category: 'service',
         pricingType: 'free_customer_service',
         cost: 0,

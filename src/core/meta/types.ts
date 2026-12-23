@@ -256,6 +256,8 @@ export interface MetaPricingPoint {
   start: Date;
   end: Date;
   country: string | null;
+  /** The business number (`PHONE` dimension: digits of the display number). */
+  phone: string | null;
   category: string | null;
   pricingType: string | null;
   tier: string | null;
