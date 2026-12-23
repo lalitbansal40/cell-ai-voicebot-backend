@@ -1349,7 +1349,10 @@
               "whatsapp.managed_key_revealed",
               "whatsapp.partner_api_called",
               "voice_api.connection_tested",
-              "voice_api.test_call_sent"
+              "voice_api.test_call_sent",
+              "whatsapp.joint_solution_updated",
+              "whatsapp.credit_line_suspended",
+              "whatsapp.credit_line_resumed"
             ]
           },
           "actor": {
@@ -1818,7 +1821,16 @@
                     "lastBalanceErrorAt"
                   ]
                 },
-                "statusReasonCode": { "type": ["string", "null"] }
+                "statusReasonCode": { "type": ["string", "null"] },
+                "creditLineVia": {
+                  "type": ["string", "null"],
+                  "enum": ["platform_meta", "pinnacle_joint", null]
+                },
+                "creditLineRelayedAt": { "type": ["string", "null"] },
+                "creditLineSharedAt": { "type": ["string", "null"] },
+                "creditLineSuspendedAt": { "type": ["string", "null"] },
+                "creditLineSuspendReason": { "type": ["string", "null"] },
+                "creditLineError": { "type": ["string", "null"] }
               },
               "required": [
                 "id",
@@ -1838,7 +1850,13 @@
                 "provider",
                 "managed",
                 "pinnacle",
-                "statusReasonCode"
+                "statusReasonCode",
+                "creditLineVia",
+                "creditLineRelayedAt",
+                "creditLineSharedAt",
+                "creditLineSuspendedAt",
+                "creditLineSuspendReason",
+                "creditLineError"
               ]
             }
           },
@@ -7517,7 +7535,8 @@
               "whatsapp.provider_balance_low",
               "whatsapp.webhook_missing",
               "whatsapp.scheduled_call_failed",
-              "whatsapp.meta_calling_broken"
+              "whatsapp.meta_calling_broken",
+              "whatsapp.joint_credit_line_failed"
             ]
           },
           "title": { "type": "string" },
@@ -9385,7 +9404,9 @@
                       "attached",
                       "failed",
                       "partner_pending",
-                      "partner_active"
+                      "partner_active",
+                      "pending_share",
+                      "suspended"
                     ]
                   }
                 },
@@ -9772,6 +9793,74 @@
           "via",
           "at"
         ]
+      },
+      "WhatsAppJointSolution": {
+        "type": "object",
+        "properties": {
+          "enabled": { "type": "boolean" },
+          "keyLast4": {
+            "type": ["string", "null"],
+            "description": "Last 4 characters of the console API key (never the key)"
+          },
+          "solutionId": {
+            "type": ["string", "null"],
+            "description": "The Partner Solution id used by Embedded Signup"
+          },
+          "currency": { "type": "string", "enum": ["AUD", "EUR", "GBP", "IDR", "INR", "USD"] },
+          "shareDelayMinutes": { "type": "integer" },
+          "usageEveryHours": { "type": "integer" }
+        },
+        "required": [
+          "enabled",
+          "keyLast4",
+          "solutionId",
+          "currency",
+          "shareDelayMinutes",
+          "usageEveryHours"
+        ]
+      },
+      "WhatsAppJointUsage": {
+        "type": "object",
+        "properties": {
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "accountId": { "type": "string" },
+                "accountName": { "type": ["string", "null"] },
+                "wabaId": { "type": "string" },
+                "day": { "type": "string" },
+                "category": { "type": "string" },
+                "metaVolume": { "type": "integer" },
+                "metaCostMicros": { "type": "integer" },
+                "capturedMicros": { "type": "integer" },
+                "recoveredMicros": { "type": "integer" }
+              },
+              "required": [
+                "accountId",
+                "accountName",
+                "wabaId",
+                "day",
+                "category",
+                "metaVolume",
+                "metaCostMicros",
+                "capturedMicros",
+                "recoveredMicros"
+              ]
+            }
+          },
+          "totals": {
+            "type": "object",
+            "properties": {
+              "metaCostMicros": { "type": "integer" },
+              "capturedMicros": { "type": "integer" },
+              "recoveredMicros": { "type": "integer" }
+            },
+            "required": ["metaCostMicros", "capturedMicros", "recoveredMicros"]
+          }
+        },
+        "required": ["rows", "totals"]
       },
       "PartnerApiInfo": {
         "type": "object",
@@ -11218,6 +11307,29 @@
         "type": "object",
         "properties": { "confirmed": { "type": "boolean", "enum": [true] } },
         "required": ["confirmed"],
+        "additionalProperties": false
+      },
+      "WhatsAppJointSolutionInput": {
+        "type": "object",
+        "properties": {
+          "enabled": { "type": "boolean" },
+          "apiKey": {
+            "type": ["string", "null"],
+            "minLength": 8,
+            "maxLength": 512,
+            "pattern": "^\\S+$",
+            "description": "Pinnacle console API key — stored sealed, never returned; null clears it"
+          },
+          "currency": { "type": "string", "enum": ["AUD", "EUR", "GBP", "IDR", "INR", "USD"] },
+          "shareDelayMinutes": { "type": "integer", "minimum": 3, "maximum": 30 },
+          "usageEveryHours": { "type": "integer", "minimum": 1, "maximum": 24 }
+        },
+        "additionalProperties": false
+      },
+      "WhatsAppJointCreditLineDisableInput": {
+        "type": "object",
+        "properties": { "reason": { "type": "string", "minLength": 3, "maxLength": 200 } },
+        "required": ["reason"],
         "additionalProperties": false
       },
       "DevSeedManagedNumberInput": {
@@ -45776,6 +45888,614 @@
           },
           "409": {
             "description": "Conflict (CONFLICT_DUPLICATE / CONFLICT_INVALID_STATE)",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ErrorEnvelope" } }
+            }
+          },
+          "422": {
+            "description": "Validation failed / invalid code (VALIDATION_FAILED, AUTH_CODE_INVALID)",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ErrorEnvelope" } }
+            }
+          },
+          "503": { "description": "WhatsApp isn't set up on this server (WHATSAPP_NOT_CONFIGURED)" }
+        }
+      }
+    },
+    "/api/v1/admin/whatsapp/joint-solution": {
+      "get": {
+        "tags": ["Superadmin"],
+        "summary": "Pinnacle Joint Solution credit line settings (the console key: last 4 only)",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": { "type": "boolean", "enum": [true] },
+                    "data": { "$ref": "#/components/schemas/WhatsAppJointSolution" }
+                  },
+                  "required": ["success", "data"]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing / invalid / expired token (AUTH_UNAUTHENTICATED, AUTH_TOKEN_EXPIRED)",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ErrorEnvelope" } }
+            }
+          },
+          "403": {
+            "description": "Missing permission, disabled user, suspended account or impersonation block",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ErrorEnvelope" } }
+            }
+          },
+          "503": { "description": "WhatsApp isn't set up on this server (WHATSAPP_NOT_CONFIGURED)" }
+        }
+      },
+      "put": {
+        "tags": ["Superadmin"],
+        "summary": "Turn the Joint Solution credit line on / off for new Meta-direct numbers, set the console key (sealed; null clears), currency and timings",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/WhatsAppJointSolutionInput" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": { "type": "boolean", "enum": [true] },
+                    "data": { "$ref": "#/components/schemas/WhatsAppJointSolution" }
+                  },
+                  "required": ["success", "data"]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing / invalid / expired token (AUTH_UNAUTHENTICATED, AUTH_TOKEN_EXPIRED)",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ErrorEnvelope" } }
+            }
+          },
+          "403": {
+            "description": "Missing permission, disabled user, suspended account or impersonation block",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ErrorEnvelope" } }
+            }
+          },
+          "409": {
+            "description": "Turning it on without a console key (JOINT_SOLUTION_NOT_CONFIGURED)"
+          },
+          "422": {
+            "description": "Validation failed / invalid code (VALIDATION_FAILED, AUTH_CODE_INVALID)",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ErrorEnvelope" } }
+            }
+          },
+          "503": { "description": "WhatsApp isn't set up on this server (WHATSAPP_NOT_CONFIGURED)" }
+        }
+      }
+    },
+    "/api/v1/admin/whatsapp/channels/{id}/joint-credit-line/share": {
+      "post": {
+        "tags": ["Superadmin"],
+        "summary": "Share now: relay (if not yet) and share Pinnacle's credit line at once, then continue setup",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          {
+            "schema": { "type": "string", "pattern": "^[a-f0-9]{24}$/i" },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": { "type": "boolean", "enum": [true] },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "id": { "type": "string" },
+                        "label": { "type": "string" },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "connecting",
+                            "connected",
+                            "action_needed",
+                            "needs_reconnect",
+                            "restricted",
+                            "disconnected"
+                          ]
+                        },
+                        "mode": { "type": "string", "enum": ["cloud_api", "coexistence"] },
+                        "displayPhoneNumber": { "type": ["string", "null"] },
+                        "verifiedName": { "type": ["string", "null"] },
+                        "qualityRating": { "type": "string" },
+                        "messagingLimitTier": { "type": ["string", "null"] },
+                        "metaPayer": { "type": "string", "enum": ["platform", "customer"] },
+                        "creditLineStatus": { "type": "string" },
+                        "creditLineAdminConfirmedAt": { "type": ["string", "null"] },
+                        "webhookStatus": {
+                          "type": ["string", "null"],
+                          "enum": ["ok", "failed", "unknown", null]
+                        },
+                        "statusReasonStep": { "type": ["string", "null"] },
+                        "connectedAt": { "type": ["string", "null"] },
+                        "provider": { "type": "string" },
+                        "managed": { "type": "boolean" },
+                        "pinnacle": {
+                          "type": ["object", "null"],
+                          "properties": {
+                            "keyLast4": { "type": ["string", "null"] },
+                            "webhookUrl": { "type": ["string", "null"] },
+                            "webhookSetAt": { "type": ["string", "null"] },
+                            "keyCheckedAt": { "type": ["string", "null"] },
+                            "lastBalanceErrorAt": { "type": ["string", "null"] }
+                          },
+                          "required": [
+                            "keyLast4",
+                            "webhookUrl",
+                            "webhookSetAt",
+                            "keyCheckedAt",
+                            "lastBalanceErrorAt"
+                          ]
+                        },
+                        "statusReasonCode": { "type": ["string", "null"] },
+                        "creditLineVia": {
+                          "type": ["string", "null"],
+                          "enum": ["platform_meta", "pinnacle_joint", null]
+                        },
+                        "creditLineRelayedAt": { "type": ["string", "null"] },
+                        "creditLineSharedAt": { "type": ["string", "null"] },
+                        "creditLineSuspendedAt": { "type": ["string", "null"] },
+                        "creditLineSuspendReason": { "type": ["string", "null"] },
+                        "creditLineError": { "type": ["string", "null"] }
+                      },
+                      "required": [
+                        "id",
+                        "label",
+                        "status",
+                        "mode",
+                        "displayPhoneNumber",
+                        "verifiedName",
+                        "qualityRating",
+                        "messagingLimitTier",
+                        "metaPayer",
+                        "creditLineStatus",
+                        "creditLineAdminConfirmedAt",
+                        "webhookStatus",
+                        "statusReasonStep",
+                        "connectedAt",
+                        "provider",
+                        "managed",
+                        "pinnacle",
+                        "statusReasonCode",
+                        "creditLineVia",
+                        "creditLineRelayedAt",
+                        "creditLineSharedAt",
+                        "creditLineSuspendedAt",
+                        "creditLineSuspendReason",
+                        "creditLineError"
+                      ]
+                    }
+                  },
+                  "required": ["success", "data"]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing / invalid / expired token (AUTH_UNAUTHENTICATED, AUTH_TOKEN_EXPIRED)",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ErrorEnvelope" } }
+            }
+          },
+          "403": {
+            "description": "Missing permission, disabled user, suspended account or impersonation block",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ErrorEnvelope" } }
+            }
+          },
+          "404": {
+            "description": "Not found in this account (RESOURCE_NOT_FOUND)",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ErrorEnvelope" } }
+            }
+          },
+          "409": {
+            "description": "Conflict (CONFLICT_DUPLICATE / CONFLICT_INVALID_STATE)",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ErrorEnvelope" } }
+            }
+          },
+          "422": {
+            "description": "Validation failed / invalid code (VALIDATION_FAILED, AUTH_CODE_INVALID)",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ErrorEnvelope" } }
+            }
+          },
+          "502": {
+            "description": "Pinnacle's console refused (JOINT_SOLUTION_PARTNER_ERROR, its words in details[0].message)"
+          },
+          "503": { "description": "WhatsApp isn't set up on this server (WHATSAPP_NOT_CONFIGURED)" }
+        }
+      }
+    },
+    "/api/v1/admin/whatsapp/channels/{id}/joint-credit-line/disable": {
+      "post": {
+        "tags": ["Superadmin"],
+        "summary": "Pause billing: sends on our platform stop (the credit line stays at Meta — ask Pinnacle to remove it)",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          {
+            "schema": { "type": "string", "pattern": "^[a-f0-9]{24}$/i" },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/WhatsAppJointCreditLineDisableInput" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": { "type": "boolean", "enum": [true] },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "id": { "type": "string" },
+                        "label": { "type": "string" },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "connecting",
+                            "connected",
+                            "action_needed",
+                            "needs_reconnect",
+                            "restricted",
+                            "disconnected"
+                          ]
+                        },
+                        "mode": { "type": "string", "enum": ["cloud_api", "coexistence"] },
+                        "displayPhoneNumber": { "type": ["string", "null"] },
+                        "verifiedName": { "type": ["string", "null"] },
+                        "qualityRating": { "type": "string" },
+                        "messagingLimitTier": { "type": ["string", "null"] },
+                        "metaPayer": { "type": "string", "enum": ["platform", "customer"] },
+                        "creditLineStatus": { "type": "string" },
+                        "creditLineAdminConfirmedAt": { "type": ["string", "null"] },
+                        "webhookStatus": {
+                          "type": ["string", "null"],
+                          "enum": ["ok", "failed", "unknown", null]
+                        },
+                        "statusReasonStep": { "type": ["string", "null"] },
+                        "connectedAt": { "type": ["string", "null"] },
+                        "provider": { "type": "string" },
+                        "managed": { "type": "boolean" },
+                        "pinnacle": {
+                          "type": ["object", "null"],
+                          "properties": {
+                            "keyLast4": { "type": ["string", "null"] },
+                            "webhookUrl": { "type": ["string", "null"] },
+                            "webhookSetAt": { "type": ["string", "null"] },
+                            "keyCheckedAt": { "type": ["string", "null"] },
+                            "lastBalanceErrorAt": { "type": ["string", "null"] }
+                          },
+                          "required": [
+                            "keyLast4",
+                            "webhookUrl",
+                            "webhookSetAt",
+                            "keyCheckedAt",
+                            "lastBalanceErrorAt"
+                          ]
+                        },
+                        "statusReasonCode": { "type": ["string", "null"] },
+                        "creditLineVia": {
+                          "type": ["string", "null"],
+                          "enum": ["platform_meta", "pinnacle_joint", null]
+                        },
+                        "creditLineRelayedAt": { "type": ["string", "null"] },
+                        "creditLineSharedAt": { "type": ["string", "null"] },
+                        "creditLineSuspendedAt": { "type": ["string", "null"] },
+                        "creditLineSuspendReason": { "type": ["string", "null"] },
+                        "creditLineError": { "type": ["string", "null"] }
+                      },
+                      "required": [
+                        "id",
+                        "label",
+                        "status",
+                        "mode",
+                        "displayPhoneNumber",
+                        "verifiedName",
+                        "qualityRating",
+                        "messagingLimitTier",
+                        "metaPayer",
+                        "creditLineStatus",
+                        "creditLineAdminConfirmedAt",
+                        "webhookStatus",
+                        "statusReasonStep",
+                        "connectedAt",
+                        "provider",
+                        "managed",
+                        "pinnacle",
+                        "statusReasonCode",
+                        "creditLineVia",
+                        "creditLineRelayedAt",
+                        "creditLineSharedAt",
+                        "creditLineSuspendedAt",
+                        "creditLineSuspendReason",
+                        "creditLineError"
+                      ]
+                    }
+                  },
+                  "required": ["success", "data"]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing / invalid / expired token (AUTH_UNAUTHENTICATED, AUTH_TOKEN_EXPIRED)",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ErrorEnvelope" } }
+            }
+          },
+          "403": {
+            "description": "Missing permission, disabled user, suspended account or impersonation block",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ErrorEnvelope" } }
+            }
+          },
+          "404": {
+            "description": "Not found in this account (RESOURCE_NOT_FOUND)",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ErrorEnvelope" } }
+            }
+          },
+          "409": {
+            "description": "Conflict (CONFLICT_DUPLICATE / CONFLICT_INVALID_STATE)",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ErrorEnvelope" } }
+            }
+          },
+          "422": {
+            "description": "Validation failed / invalid code (VALIDATION_FAILED, AUTH_CODE_INVALID)",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ErrorEnvelope" } }
+            }
+          },
+          "503": { "description": "WhatsApp isn't set up on this server (WHATSAPP_NOT_CONFIGURED)" }
+        }
+      }
+    },
+    "/api/v1/admin/whatsapp/channels/{id}/joint-credit-line/enable": {
+      "post": {
+        "tags": ["Superadmin"],
+        "summary": "Resume billing: active again when it was shared before, else waits for the share job",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          {
+            "schema": { "type": "string", "pattern": "^[a-f0-9]{24}$/i" },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": { "type": "boolean", "enum": [true] },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "id": { "type": "string" },
+                        "label": { "type": "string" },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "connecting",
+                            "connected",
+                            "action_needed",
+                            "needs_reconnect",
+                            "restricted",
+                            "disconnected"
+                          ]
+                        },
+                        "mode": { "type": "string", "enum": ["cloud_api", "coexistence"] },
+                        "displayPhoneNumber": { "type": ["string", "null"] },
+                        "verifiedName": { "type": ["string", "null"] },
+                        "qualityRating": { "type": "string" },
+                        "messagingLimitTier": { "type": ["string", "null"] },
+                        "metaPayer": { "type": "string", "enum": ["platform", "customer"] },
+                        "creditLineStatus": { "type": "string" },
+                        "creditLineAdminConfirmedAt": { "type": ["string", "null"] },
+                        "webhookStatus": {
+                          "type": ["string", "null"],
+                          "enum": ["ok", "failed", "unknown", null]
+                        },
+                        "statusReasonStep": { "type": ["string", "null"] },
+                        "connectedAt": { "type": ["string", "null"] },
+                        "provider": { "type": "string" },
+                        "managed": { "type": "boolean" },
+                        "pinnacle": {
+                          "type": ["object", "null"],
+                          "properties": {
+                            "keyLast4": { "type": ["string", "null"] },
+                            "webhookUrl": { "type": ["string", "null"] },
+                            "webhookSetAt": { "type": ["string", "null"] },
+                            "keyCheckedAt": { "type": ["string", "null"] },
+                            "lastBalanceErrorAt": { "type": ["string", "null"] }
+                          },
+                          "required": [
+                            "keyLast4",
+                            "webhookUrl",
+                            "webhookSetAt",
+                            "keyCheckedAt",
+                            "lastBalanceErrorAt"
+                          ]
+                        },
+                        "statusReasonCode": { "type": ["string", "null"] },
+                        "creditLineVia": {
+                          "type": ["string", "null"],
+                          "enum": ["platform_meta", "pinnacle_joint", null]
+                        },
+                        "creditLineRelayedAt": { "type": ["string", "null"] },
+                        "creditLineSharedAt": { "type": ["string", "null"] },
+                        "creditLineSuspendedAt": { "type": ["string", "null"] },
+                        "creditLineSuspendReason": { "type": ["string", "null"] },
+                        "creditLineError": { "type": ["string", "null"] }
+                      },
+                      "required": [
+                        "id",
+                        "label",
+                        "status",
+                        "mode",
+                        "displayPhoneNumber",
+                        "verifiedName",
+                        "qualityRating",
+                        "messagingLimitTier",
+                        "metaPayer",
+                        "creditLineStatus",
+                        "creditLineAdminConfirmedAt",
+                        "webhookStatus",
+                        "statusReasonStep",
+                        "connectedAt",
+                        "provider",
+                        "managed",
+                        "pinnacle",
+                        "statusReasonCode",
+                        "creditLineVia",
+                        "creditLineRelayedAt",
+                        "creditLineSharedAt",
+                        "creditLineSuspendedAt",
+                        "creditLineSuspendReason",
+                        "creditLineError"
+                      ]
+                    }
+                  },
+                  "required": ["success", "data"]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing / invalid / expired token (AUTH_UNAUTHENTICATED, AUTH_TOKEN_EXPIRED)",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ErrorEnvelope" } }
+            }
+          },
+          "403": {
+            "description": "Missing permission, disabled user, suspended account or impersonation block",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ErrorEnvelope" } }
+            }
+          },
+          "404": {
+            "description": "Not found in this account (RESOURCE_NOT_FOUND)",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ErrorEnvelope" } }
+            }
+          },
+          "409": {
+            "description": "Conflict (CONFLICT_DUPLICATE / CONFLICT_INVALID_STATE)",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ErrorEnvelope" } }
+            }
+          },
+          "422": {
+            "description": "Validation failed / invalid code (VALIDATION_FAILED, AUTH_CODE_INVALID)",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ErrorEnvelope" } }
+            }
+          },
+          "503": { "description": "WhatsApp isn't set up on this server (WHATSAPP_NOT_CONFIGURED)" }
+        }
+      }
+    },
+    "/api/v1/admin/whatsapp/joint-usage": {
+      "get": {
+        "tags": ["Superadmin"],
+        "summary": "Outside-platform usage on Joint Solution credit lines: Meta cost, our captured cost, charged to wallets (≤ 92 days)",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          {
+            "schema": { "type": "string", "pattern": "^[a-f0-9]{24}$/i" },
+            "required": false,
+            "name": "accountId",
+            "in": "query"
+          },
+          {
+            "schema": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+            "required": false,
+            "name": "from",
+            "in": "query"
+          },
+          {
+            "schema": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+            "required": false,
+            "name": "to",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": { "type": "boolean", "enum": [true] },
+                    "data": { "$ref": "#/components/schemas/WhatsAppJointUsage" }
+                  },
+                  "required": ["success", "data"]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing / invalid / expired token (AUTH_UNAUTHENTICATED, AUTH_TOKEN_EXPIRED)",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ErrorEnvelope" } }
+            }
+          },
+          "403": {
+            "description": "Missing permission, disabled user, suspended account or impersonation block",
             "content": {
               "application/json": { "schema": { "$ref": "#/components/schemas/ErrorEnvelope" } }
             }

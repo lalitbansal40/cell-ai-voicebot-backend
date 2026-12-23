@@ -8,6 +8,7 @@ import { blockWhenImpersonating } from '../../shared/middlewares/require-permiss
 import { handle } from '../../shared/middlewares/validate';
 import { BusinessProfilePatchBody } from '../inbox/inbox.schema';
 import { updateAccountWhatsAppBilling } from '../whatsapp-billing/admin.service';
+import { jointUsageReport } from '../whatsapp-billing/joint-usage';
 import { CallingDiagnoseBody } from '../whatsapp-calling/calling-api.schema';
 import { listMetaCallErrors, createCallingDiagnose } from '../whatsapp-calling/diagnose.service';
 
@@ -36,6 +37,11 @@ import {
   platformActor,
   accountOfManagedChannel,
   partnerActorOf,
+  getJointSolution,
+  updateJointSolution,
+  shareJointCreditLine,
+  disableJointCreditLine,
+  enableJointCreditLine,
 } from './whatsapp-admin.service';
 import {
   AdminDisconnectBody,
@@ -55,6 +61,9 @@ import {
   PartnerKeyRevealBody,
   PartnerTryBody,
   RenameChannelBody,
+  JointSolutionBody,
+  JointDisableBody,
+  JointUsageQuery,
 } from './whatsapp.schema';
 
 /**
@@ -315,6 +324,47 @@ export const createWhatsAppAdminRouter = ({
         ok(res, await confirmCreditLine(req, need(), params.id, body.confirmed));
       },
     ),
+  );
+  // JS: Pinnacle Joint Solution credit line (settings, per number share / pause / resume, usage)
+  router.get('/whatsapp/joint-solution', async (_req, res) => {
+    ok(res, await getJointSolution(need()));
+  });
+  router.put(
+    '/whatsapp/joint-solution',
+    blockWhenImpersonating(),
+    ...handle({ body: JointSolutionBody }, async ({ body, req, res }) => {
+      ok(res, await updateJointSolution(req, need(), body));
+    }),
+  );
+  router.post(
+    '/whatsapp/channels/:id/joint-credit-line/share',
+    blockWhenImpersonating(),
+    ...handle({ params: ChannelParams }, async ({ params, req, res }) => {
+      ok(res, await shareJointCreditLine(req, need(), params.id));
+    }),
+  );
+  router.post(
+    '/whatsapp/channels/:id/joint-credit-line/disable',
+    blockWhenImpersonating(),
+    ...handle(
+      { params: ChannelParams, body: JointDisableBody },
+      async ({ params, body, req, res }) => {
+        ok(res, await disableJointCreditLine(req, need(), params.id, body.reason));
+      },
+    ),
+  );
+  router.post(
+    '/whatsapp/channels/:id/joint-credit-line/enable',
+    blockWhenImpersonating(),
+    ...handle({ params: ChannelParams }, async ({ params, req, res }) => {
+      ok(res, await enableJointCreditLine(req, need(), params.id));
+    }),
+  );
+  router.get(
+    '/whatsapp/joint-usage',
+    ...handle({ query: JointUsageQuery }, async ({ query, res }) => {
+      ok(res, await jointUsageReport(query));
+    }),
   );
   return router;
 };

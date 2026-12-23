@@ -1,6 +1,6 @@
 import { PUBLIC_API_LIMITS, ACCOUNT_LIMIT_RANGES } from '../../config/limits';
 import { ACCOUNT_VOICE_LINES } from '../../db/models/account.model';
-import { META_PAYERS, WA_CHANNEL_STATUSES, WA_MODES } from '../../db/models/whatsapp-channel.model';
+import { META_PAYERS } from '../../db/models/whatsapp-channel.model';
 import { OffsetPageMetaSchema } from '../../shared/openapi/common.schemas';
 import { registry } from '../../shared/openapi/registry';
 import { bearer, errors, noContentResponse, ok } from '../../shared/openapi/responses';
@@ -20,6 +20,7 @@ import {
 } from '../auth/auth.schema';
 import { RetentionCapBody, RetentionSchema } from '../retention/retention.schema';
 import { VoiceCredentialsSchema } from '../voice-api/voice-api.schema';
+import { AdminWhatsAppChannelRowSchema } from '../whatsapp/admin-channel-row.schema';
 
 export const ListAccountsQuery = z.strictObject({
   ...PaginationQuerySchema.shape,
@@ -166,37 +167,7 @@ export const AdminAccountDetailSchema = registry.register(
         description:
           'Who pays Meta for WhatsApp numbers connected from now on (Phase 9) and the account price override — null = the global settings (Phase 11)',
       }),
-    whatsappChannels: z.array(
-      z.object({
-        id: z.string(),
-        label: z.string(),
-        status: z.enum(WA_CHANNEL_STATUSES),
-        mode: z.enum(WA_MODES),
-        displayPhoneNumber: z.string().nullable(),
-        verifiedName: z.string().nullable(),
-        qualityRating: z.string(),
-        messagingLimitTier: z.string().nullable(),
-        metaPayer: z.enum(META_PAYERS),
-        creditLineStatus: z.string(),
-        creditLineAdminConfirmedAt: z.string().nullable(),
-        webhookStatus: z.enum(['ok', 'failed', 'unknown']).nullable(),
-        statusReasonStep: z.string().nullable(),
-        connectedAt: z.string().nullable(),
-        // PN: managed numbers (Pinnacle) — never the key or the webhook secret
-        provider: z.string(),
-        managed: z.boolean(),
-        pinnacle: z
-          .object({
-            keyLast4: z.string().nullable(),
-            webhookUrl: z.string().nullable(),
-            webhookSetAt: z.string().nullable(),
-            keyCheckedAt: z.string().nullable(),
-            lastBalanceErrorAt: z.string().nullable(),
-          })
-          .nullable(),
-        statusReasonCode: z.string().nullable(),
-      }),
-    ),
+    whatsappChannels: z.array(AdminWhatsAppChannelRowSchema),
     recentAudit: z.array(AuditEntrySchema),
   }),
 );

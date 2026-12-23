@@ -1,5 +1,6 @@
-import { WHATSAPP_LIMITS } from '../../config/limits';
+import { WHATSAPP_JOINT_LIMITS, WHATSAPP_LIMITS } from '../../config/limits';
 import { META_EVENT_STATUSES } from '../../db/models/meta-webhook-event.model';
+import { CREDIT_LINE_CURRENCIES } from '../../db/models/platform-settings.model';
 import {
   META_CALLING_MODES,
   WA_CHANNEL_STATUSES,
@@ -176,6 +177,50 @@ export const EventParams = z.strictObject({ id: ObjectIdSchema });
 export const ListEventsQuery = z.strictObject({
   status: z.enum(META_EVENT_STATUSES).optional(),
   limit: z.coerce.number().int().min(1).max(200).default(50),
+});
+
+// ── JS: Pinnacle Joint Solution credit line (superadmin) ───────────────────
+
+const L = WHATSAPP_JOINT_LIMITS;
+export const JointSolutionBody = z
+  .strictObject({
+    enabled: z.boolean().optional(),
+    apiKey: z
+      .string()
+      .trim()
+      .min(L.apiKeyMin)
+      .max(L.apiKeyMax)
+      .regex(/^\S+$/, 'The API key has no spaces')
+      .nullable()
+      .optional()
+      .openapi({
+        description: 'Pinnacle console API key — stored sealed, never returned; null clears it',
+      }),
+    currency: z.enum(CREDIT_LINE_CURRENCIES).optional(),
+    shareDelayMinutes: z
+      .number()
+      .int()
+      .min(L.shareDelayMinutesMin)
+      .max(L.shareDelayMinutesMax)
+      .optional(),
+    usageEveryHours: z
+      .number()
+      .int()
+      .min(L.usageEveryHoursMin)
+      .max(L.usageEveryHoursMax)
+      .optional(),
+  })
+  .openapi('WhatsAppJointSolutionInput');
+
+export const JointDisableBody = z
+  .strictObject({ reason: z.string().trim().min(L.suspendReasonMin).max(L.suspendReasonMax) })
+  .openapi('WhatsAppJointCreditLineDisableInput');
+
+const Day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD');
+export const JointUsageQuery = z.strictObject({
+  accountId: ObjectIdSchema.optional(),
+  from: Day.optional(),
+  to: Day.optional(),
 });
 
 export const ListMetaCallErrorsQuery = z.strictObject({

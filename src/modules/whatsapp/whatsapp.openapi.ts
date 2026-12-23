@@ -1,5 +1,6 @@
 import { WHATSAPP_LIMITS } from '../../config/limits';
 import { META_EVENT_STATUSES } from '../../db/models/meta-webhook-event.model';
+import { CREDIT_LINE_CURRENCIES } from '../../db/models/platform-settings.model';
 import {
   CONNECT_STEPS,
   META_CALLING_METHODS,
@@ -22,6 +23,7 @@ import { registry } from '../../shared/openapi/registry';
 import { bearer, errors, ok } from '../../shared/openapi/responses';
 import { z } from '../../shared/openapi/zod';
 
+import { AdminWhatsAppChannelRowSchema } from './admin-channel-row.schema';
 import {
   AdminDisconnectBody,
   ChannelParams,
@@ -47,6 +49,9 @@ import {
   SwitchToMetaBody,
   WhatsAppBillingBody,
   WhatsAppSolutionIdBody,
+  JointDisableBody,
+  JointSolutionBody,
+  JointUsageQuery,
 } from './whatsapp.schema';
 
 const iso = z.string().nullable();
@@ -932,6 +937,109 @@ registry.registerPath({
     409: errors[409],
     422: errors[422],
   },
+});
+
+// ── JS: Pinnacle Joint Solution credit line ────────────────────────────────
+export const WhatsAppJointSolutionSchema = registry.register(
+  'WhatsAppJointSolution',
+  z.object({
+    enabled: z.boolean(),
+    keyLast4: s.openapi({
+      description: 'Last 4 characters of the console API key (never the key)',
+    }),
+    solutionId: s.openapi({ description: 'The Partner Solution id used by Embedded Signup' }),
+    currency: z.enum(CREDIT_LINE_CURRENCIES),
+    shareDelayMinutes: z.number().int(),
+    usageEveryHours: z.number().int(),
+  }),
+);
+const jointUsageMoney = {
+  metaCostMicros: z.number().int(),
+  capturedMicros: z.number().int(),
+  recoveredMicros: z.number().int(),
+};
+export const WhatsAppJointUsageSchema = registry.register(
+  'WhatsAppJointUsage',
+  z.object({
+    rows: z.array(
+      z.object({
+        accountId: z.string(),
+        accountName: s,
+        wabaId: z.string(),
+        day: z.string(),
+        category: z.string(),
+        metaVolume: z.number().int(),
+        ...jointUsageMoney,
+      }),
+    ),
+    totals: z.object(jointUsageMoney),
+  }),
+);
+const jointPartnerFailed = {
+  description:
+    "Pinnacle's console refused (JOINT_SOLUTION_PARTNER_ERROR, its words in details[0].message)",
+};
+registry.registerPath({
+  method: 'get',
+  path: '/api/v1/admin/whatsapp/joint-solution',
+  tags: adminTags,
+  summary: 'Pinnacle Joint Solution credit line settings (the console key: last 4 only)',
+  security: bearer,
+  responses: { 200: ok(WhatsAppJointSolutionSchema), ...admin },
+});
+registry.registerPath({
+  method: 'put',
+  path: '/api/v1/admin/whatsapp/joint-solution',
+  tags: adminTags,
+  summary:
+    'Turn the Joint Solution credit line on / off for new Meta-direct numbers, set the console key (sealed; null clears), currency and timings',
+  security: bearer,
+  request: { ...json(JointSolutionBody) },
+  responses: {
+    200: ok(WhatsAppJointSolutionSchema),
+    ...admin,
+    409: { description: 'Turning it on without a console key (JOINT_SOLUTION_NOT_CONFIGURED)' },
+    422: errors[422],
+  },
+});
+const jointAction = (action: 'share' | 'disable' | 'enable', summary: string) =>
+  registry.registerPath({
+    method: 'post',
+    path: `/api/v1/admin/whatsapp/channels/{id}/joint-credit-line/${action}`,
+    tags: adminTags,
+    summary,
+    security: bearer,
+    request: { params: ChannelParams, ...(action === 'disable' ? json(JointDisableBody) : {}) },
+    responses: {
+      200: ok(AdminWhatsAppChannelRowSchema),
+      ...admin,
+      404: errors[404],
+      409: errors[409],
+      422: errors[422],
+      ...(action === 'share' ? { 502: jointPartnerFailed } : {}),
+    },
+  });
+jointAction(
+  'share',
+  "Share now: relay (if not yet) and share Pinnacle's credit line at once, then continue setup",
+);
+jointAction(
+  'disable',
+  'Pause billing: sends on our platform stop (the credit line stays at Meta — ask Pinnacle to remove it)',
+);
+jointAction(
+  'enable',
+  'Resume billing: active again when it was shared before, else waits for the share job',
+);
+registry.registerPath({
+  method: 'get',
+  path: '/api/v1/admin/whatsapp/joint-usage',
+  tags: adminTags,
+  summary:
+    'Outside-platform usage on Joint Solution credit lines: Meta cost, our captured cost, charged to wallets (≤ 92 days)',
+  security: bearer,
+  request: { query: JointUsageQuery },
+  responses: { 200: ok(WhatsAppJointUsageSchema), ...admin, 422: errors[422] },
 });
 
 // ── dev ─────────────────────────────────────────────────────────────────────

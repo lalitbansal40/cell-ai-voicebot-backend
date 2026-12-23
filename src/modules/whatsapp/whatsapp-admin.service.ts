@@ -13,6 +13,7 @@ import {
   MetaWebhookEventModel,
   type MetaEventStatus,
 } from '../../db/models/meta-webhook-event.model';
+import type { CreditLineCurrency } from '../../db/models/platform-settings.model';
 import {
   WhatsAppChannelModel,
   type MetaPayer,
@@ -24,9 +25,15 @@ import { recordAudit } from '../audit/audit.service';
 
 import { channelListItem } from './channel-json';
 import { auditChannel, type WaActor } from './channel-status';
-import type { WhatsAppContext } from './context';
+import { sealSecret, type WhatsAppContext } from './context';
 import { getWhatsAppSolutionId, setWhatsAppSolutionId } from './embedded-signup-config';
 import type { WhatsAppJobs } from './jobs';
+import { clearJointKeyAlert } from './joint-alerts';
+import {
+  getJointSolutionSettings,
+  jointSolutionView,
+  saveJointSolutionSettings,
+} from './joint-solution-config';
 import type { MetaCallingInput } from './meta-calling.service';
 import type { PartnerActor } from './partner-api.service';
 import { getBusinessProfile, updateBusinessProfile } from './profile.service';
@@ -189,6 +196,49 @@ export const replayEvent = async (req: Request, deps: WhatsAppAdminDeps, id: str
   return { id: event._id.toString(), status: 'received' as const };
 };
 
+/** One number on the superadmin account detail (no secrets; JS: joint credit line fields). */
+export const adminChannelRow = (c: WhatsAppChannelDoc) => ({
+  id: c._id.toString(),
+  label: c.label,
+  status: c.status,
+  mode: c.mode,
+  displayPhoneNumber: c.displayPhoneNumber,
+  verifiedName: c.verifiedName,
+  qualityRating: c.qualityRating,
+  messagingLimitTier: c.messagingLimitTier,
+  metaPayer: c.metaPayer,
+  creditLineStatus: c.creditLine.status,
+  creditLineAdminConfirmedAt: c.creditLine.adminConfirmedAt?.toISOString() ?? null,
+  statusReasonStep: c.statusReason?.step ?? null,
+  connectedAt: c.connectedAt ? c.connectedAt.toISOString() : null,
+  // PN: managed numbers — partner details for the superadmin (never the key or secret)
+  provider: c.provider,
+  managed: c.provider === 'pinnacle',
+  pinnacle:
+    c.provider === 'pinnacle' && c.pinnacle
+      ? {
+          keyLast4: c.pinnacle.keyLast4,
+          webhookUrl: c.pinnacle.webhookUrl,
+          webhookSetAt: c.pinnacle.webhookSetAt ? c.pinnacle.webhookSetAt.toISOString() : null,
+          keyCheckedAt: c.pinnacle.keyCheckedAt ? c.pinnacle.keyCheckedAt.toISOString() : null,
+          lastBalanceErrorAt: c.pinnacle.lastBalanceErrorAt
+            ? c.pinnacle.lastBalanceErrorAt.toISOString()
+            : null,
+        }
+      : null,
+  statusReasonCode: c.statusReason?.code ?? null,
+  // SAC-T4: Meta numbers only (a managed number's webhook is the partner's)
+  webhookStatus: c.provider === 'pinnacle' ? null : (c.webhookCheck?.status ?? 'unknown'),
+  // JS: Pinnacle Joint Solution credit line (null on numbers from before)
+  creditLineVia: c.creditLine.via ?? null,
+  creditLineRelayedAt: c.creditLine.relayedAt?.toISOString() ?? null,
+  creditLineSharedAt: c.creditLine.sharedAt?.toISOString() ?? null,
+  creditLineSuspendedAt: c.creditLine.suspendedAt?.toISOString() ?? null,
+  creditLineSuspendReason: c.creditLine.suspendReason ?? null,
+  creditLineError: c.creditLine.error ?? null,
+});
+export type AdminChannelRow = ReturnType<typeof adminChannelRow>;
+
 /** Summary rows for the superadmin account detail (no secrets). */
 export const accountWhatsApp = async (accountId: Types.ObjectId) => {
   const [account, channels] = await Promise.all([
@@ -209,39 +259,7 @@ export const accountWhatsApp = async (accountId: Types.ObjectId) => {
       fixedPrices: account?.whatsappBilling?.fixedPrices ?? null,
       platformFeeMicros: account?.whatsappBilling?.platformFeeMicros ?? null,
     },
-    whatsappChannels: channels.map((c) => ({
-      id: c._id.toString(),
-      label: c.label,
-      status: c.status,
-      mode: c.mode,
-      displayPhoneNumber: c.displayPhoneNumber,
-      verifiedName: c.verifiedName,
-      qualityRating: c.qualityRating,
-      messagingLimitTier: c.messagingLimitTier,
-      metaPayer: c.metaPayer,
-      creditLineStatus: c.creditLine.status,
-      creditLineAdminConfirmedAt: c.creditLine.adminConfirmedAt?.toISOString() ?? null,
-      statusReasonStep: c.statusReason?.step ?? null,
-      connectedAt: c.connectedAt ? c.connectedAt.toISOString() : null,
-      // PN: managed numbers — partner details for the superadmin (never the key or secret)
-      provider: c.provider,
-      managed: c.provider === 'pinnacle',
-      pinnacle:
-        c.provider === 'pinnacle' && c.pinnacle
-          ? {
-              keyLast4: c.pinnacle.keyLast4,
-              webhookUrl: c.pinnacle.webhookUrl,
-              webhookSetAt: c.pinnacle.webhookSetAt ? c.pinnacle.webhookSetAt.toISOString() : null,
-              keyCheckedAt: c.pinnacle.keyCheckedAt ? c.pinnacle.keyCheckedAt.toISOString() : null,
-              lastBalanceErrorAt: c.pinnacle.lastBalanceErrorAt
-                ? c.pinnacle.lastBalanceErrorAt.toISOString()
-                : null,
-            }
-          : null,
-      statusReasonCode: c.statusReason?.code ?? null,
-      // SAC-T4: Meta numbers only (a managed number's webhook is the partner's)
-      webhookStatus: c.provider === 'pinnacle' ? null : (c.webhookCheck?.status ?? 'unknown'),
-    })),
+    whatsappChannels: channels.map(adminChannelRow),
   };
 };
 
@@ -494,3 +512,81 @@ export const partnerActorOf = (req: Request): PartnerActor => {
 
 /** PIN: Reveal / Try it from the Admin pages — the account comes from the channel. */
 export const accountOfManagedChannel = (channelId: string) => accountOfChannel(channelId);
+
+/* ── JS: Pinnacle Joint Solution credit line (superadmin) ───────────────── */
+
+/** `GET /admin/whatsapp/joint-solution` — never the key (last 4 characters only). */
+export const getJointSolution = (deps: WhatsAppAdminDeps) => jointSolutionView(deps.ctx);
+
+/**
+ * `PUT /admin/whatsapp/joint-solution`: partial update; `apiKey` is sealed (null clears it).
+ * Turning it on needs a key. Audit names the fields — never the key.
+ */
+export const updateJointSolution = async (
+  req: Request,
+  deps: WhatsAppAdminDeps,
+  body: {
+    enabled?: boolean | undefined;
+    apiKey?: string | null | undefined;
+    currency?: CreditLineCurrency | undefined;
+    shareDelayMinutes?: number | undefined;
+    usageEveryHours?: number | undefined;
+  },
+) => {
+  const auth = requireAuth(req);
+  const current = await getJointSolutionSettings();
+  const next = {
+    ...current,
+    ...(body.enabled !== undefined ? { enabled: body.enabled } : {}),
+    ...(body.currency !== undefined ? { currency: body.currency } : {}),
+    ...(body.shareDelayMinutes !== undefined ? { shareDelayMinutes: body.shareDelayMinutes } : {}),
+    ...(body.usageEveryHours !== undefined ? { usageEveryHours: body.usageEveryHours } : {}),
+    ...(body.apiKey !== undefined
+      ? { consoleApiKeySealed: body.apiKey === null ? null : sealSecret(deps.ctx, body.apiKey) }
+      : {}),
+  };
+  if (next.enabled && !next.consoleApiKeySealed) {
+    throw new AppError(
+      'JOINT_SOLUTION_NOT_CONFIGURED',
+      'Add the Pinnacle console API key before turning the Joint Solution credit line on.',
+    );
+  }
+  await saveJointSolutionSettings(next, auth.userId ?? null);
+  if (body.apiKey !== undefined) await clearJointKeyAlert(deps.ctx);
+  const fields = Object.keys(body).filter(
+    (k) => (body as Record<string, unknown>)[k] !== undefined,
+  );
+  await recordAudit({
+    accountId: auth.accountId,
+    actor: { type: 'user', id: auth.userId ?? null, platform: true },
+    action: 'whatsapp.joint_solution_updated',
+    target: { type: 'platform_settings', id: 'whatsappJointSolution' },
+    meta: {
+      fields: fields.map((f) => (f === 'apiKey' ? 'consoleApiKey' : f)),
+      enabled: next.enabled,
+      keyChanged: typeof body.apiKey === 'string',
+      keyCleared: body.apiKey === null,
+    },
+    ip: req.ip ?? null,
+  });
+  return jointSolutionView(deps.ctx, next);
+};
+
+export const shareJointCreditLine = async (
+  req: Request,
+  deps: WhatsAppAdminDeps,
+  channelId: string,
+) => adminChannelRow(await deps.service.jointShareNow(channelId, platformActor(req)));
+
+export const disableJointCreditLine = async (
+  req: Request,
+  deps: WhatsAppAdminDeps,
+  channelId: string,
+  reason: string,
+) => adminChannelRow(await deps.service.jointDisable(channelId, reason, platformActor(req)));
+
+export const enableJointCreditLine = async (
+  req: Request,
+  deps: WhatsAppAdminDeps,
+  channelId: string,
+) => adminChannelRow(await deps.service.jointEnable(channelId, platformActor(req)));
