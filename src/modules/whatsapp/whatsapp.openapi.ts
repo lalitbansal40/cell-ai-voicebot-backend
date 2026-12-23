@@ -968,7 +968,14 @@ export const WhatsAppJointUsageSchema = registry.register(
         wabaId: z.string(),
         day: z.string(),
         category: z.string(),
+        /** Meta's paid (REGULAR) volume of this account's numbers that day. */
         metaVolume: z.number().int(),
+        /** Our messages that day (send time) held / captured / late-charged. */
+        ourVolume: z.number().int(),
+        /** Meta's volume our messages don't explain (charged here). */
+        outsideVolume: z.number().int(),
+        /** The price the ledger should hold for the outside volume. */
+        targetMicros: z.number().int(),
         ...jointUsageMoney,
       }),
     ),

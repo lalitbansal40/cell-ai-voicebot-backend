@@ -9833,6 +9833,9 @@
                 "day": { "type": "string" },
                 "category": { "type": "string" },
                 "metaVolume": { "type": "integer" },
+                "ourVolume": { "type": "integer" },
+                "outsideVolume": { "type": "integer" },
+                "targetMicros": { "type": "integer" },
                 "metaCostMicros": { "type": "integer" },
                 "capturedMicros": { "type": "integer" },
                 "recoveredMicros": { "type": "integer" }
@@ -9844,6 +9847,9 @@
                 "day",
                 "category",
                 "metaVolume",
+                "ourVolume",
+                "outsideVolume",
+                "targetMicros",
                 "metaCostMicros",
                 "capturedMicros",
                 "recoveredMicros"

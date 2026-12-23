@@ -8,10 +8,13 @@ import {
 } from './whatsapp-billing-daily.model';
 
 /**
- * JS: what Meta billed on the Pinnacle Joint Solution credit line for one account × WABA ×
- * UTC day × category, what our per-message charges already covered, and what the usage job
- * charged the wallet for the rest (messages sent outside NotifyNow). One row per key; the
- * job only ever raises `recoveredMicros` (never refunds).
+ * JS: what Meta billed (REGULAR points only) on the Pinnacle Joint Solution credit line for
+ * one account × WABA × closed UTC day × category, how many of those messages went through
+ * NotifyNow (already charged per message), and what the usage job charged the wallet for
+ * the rest (messages sent outside NotifyNow). The money truth is the ledger (entries with
+ * `ref.id = wa-joint:{waba}:{day}:{category}`); `recoveredMicros` mirrors it, written in the
+ * same transaction as each entry, and `seq` counts the entries (each posting is conditional
+ * on the `seq` it read, so a crash or a second worker can't post twice).
  */
 export interface WhatsAppJointUsageDoc {
   _id: Types.ObjectId;
@@ -20,14 +23,21 @@ export interface WhatsAppJointUsageDoc {
   /** `YYYY-MM-DD` (UTC, Meta's day). */
   day: string;
   category: BillingDailyCategory;
+  /** Meta's REGULAR (paid) volume of this account's numbers. */
   metaVolume: number;
   metaCostMicros: number;
-  /** Meta cost of our captured / late-charged messages of that WABA, day and category. */
+  /** Our messages of that day (send time) held / captured / late-charged. */
+  ourVolume: number;
+  /** Meta's volume our messages don't explain (the part charged here). */
+  outsideVolume: number;
+  /** Meta cost of the part our messages explain. */
   capturedMicros: number;
-  /** Charged to the wallet so far by the usage job. */
+  /** The price of the outside volume at the last fetch (what the ledger should hold). */
+  targetMicros: number;
+  /** Net charged to the wallet so far (ledger debits − credits of this row). */
   recoveredMicros: number;
-  /** The selling price of the uncovered part at the last fetch. */
-  chargedPriceMicros: number;
+  /** Ledger entries posted for this row. */
+  seq: number;
   lastFetchedAt: Date;
   createdAt: Date;
   updatedAt: Date;
@@ -42,9 +52,12 @@ const schema = new Schema<WhatsAppJointUsageDoc>({
   category: { type: String, enum: BILLING_DAILY_CATEGORIES, required: true },
   metaVolume: micros,
   metaCostMicros: micros,
+  ourVolume: micros,
+  outsideVolume: micros,
   capturedMicros: micros,
+  targetMicros: micros,
   recoveredMicros: micros,
-  chargedPriceMicros: micros,
+  seq: micros,
   lastFetchedAt: { type: Date, required: true },
 });
 schema.plugin(basePlugin);

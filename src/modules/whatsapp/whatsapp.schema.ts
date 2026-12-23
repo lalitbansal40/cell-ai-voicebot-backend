@@ -216,7 +216,14 @@ export const JointDisableBody = z
   .strictObject({ reason: z.string().trim().min(L.suspendReasonMin).max(L.suspendReasonMax) })
   .openapi('WhatsAppJointCreditLineDisableInput');
 
-const Day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD');
+/** A real UTC calendar day (`2026-02-30` is refused, not rolled over to March). */
+const Day = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD')
+  .refine((v) => {
+    const t = Date.parse(`${v}T00:00:00Z`);
+    return Number.isFinite(t) && new Date(t).toISOString().slice(0, 10) === v;
+  }, 'Not a real date');
 export const JointUsageQuery = z.strictObject({
   accountId: ObjectIdSchema.optional(),
   from: Day.optional(),

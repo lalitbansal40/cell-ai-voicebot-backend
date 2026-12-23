@@ -213,6 +213,15 @@ describe('per-number joint credit line routes (JS)', () => {
       .query({ from: '2026-01-01', to: '2026-12-20' })
       .set(bearer(superadmin.token));
     expect(wide.status).toBe(422);
+    // a real calendar date only (no 30 February rolled over to March)
+    for (const day of ['2026-02-30', '2026-13-01', '2026-04-31']) {
+      const bad = await request(app())
+        .get('/api/v1/admin/whatsapp/joint-usage')
+        .query({ from: day })
+        .set(bearer(superadmin.token));
+      expect(bad.status).toBe(422);
+      expect(bad.body.error.code).toBe('VALIDATION_FAILED');
+    }
     expect(
       (await request(app()).get('/api/v1/admin/whatsapp/joint-usage').set(bearer(owner.token)))
         .status,

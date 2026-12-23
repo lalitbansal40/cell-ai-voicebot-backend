@@ -1,7 +1,7 @@
 import type { Types } from 'mongoose';
 
 import { WHATSAPP_BILLING_LIMITS } from '../../config/limits';
-import { rateToMicros } from '../../core/billing/whatsapp';
+import { isRegularPoint, metaCostToMicros } from '../../core/billing/whatsapp';
 import { isMetaApiError } from '../../core/meta';
 import { MessageModel } from '../../db/models/message.model';
 import {
@@ -82,14 +82,33 @@ export const runWhatsAppReconcile = async (
         { start, end },
       );
       const meta = new Map<string, Totals>();
+      let badCosts = 0;
       for (const p of points) {
         const category = asCategory(p.category);
-        if (!category) continue;
+        // free points (customer service / entry point) carry no cost and no billable volume
+        if (!category || !isRegularPoint(p.pricingType)) continue;
+        const micros = metaCostToMicros(p.cost);
+        if (micros === null) {
+          badCosts += 1;
+          continue;
+        }
         const k = `${dayOf(p.start)}|${category}`;
         const t = meta.get(k) ?? { volume: 0, micros: 0 };
         t.volume += p.volume;
-        t.micros += rateToMicros(String(p.cost)) ?? 0;
+        t.micros += micros;
         meta.set(k, t);
+      }
+      if (badCosts) {
+        getLogger().warn(
+          { channelId: channel._id.toString(), badCosts },
+          'reconcile: pricing points with an unreadable cost skipped',
+        );
+        await notifyPlatform({
+          type: 'billing.reconcile_mismatch',
+          title: "Meta's WhatsApp bill had unreadable costs",
+          body: `WABA ${channel.wabaId}: ${String(badCosts)} pricing points had a cost that isn't a number and were skipped.`,
+          link: '/admin/whatsapp-billing?tab=reconciliation',
+        }).catch(() => 0);
       }
       const ours = await MessageModel.aggregate<{
         _id: { day: string; category: string };

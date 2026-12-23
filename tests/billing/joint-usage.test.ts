@@ -1,5 +1,5 @@
 import { Types } from 'mongoose';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { credit } from '../../src/core/billing/engine';
 import type { MetaPricingPoint } from '../../src/core/meta';
@@ -12,10 +12,12 @@ import { WhatsAppChannelModel } from '../../src/db/models/whatsapp-channel.model
 import { WhatsAppJointUsageModel } from '../../src/db/models/whatsapp-joint-usage.model';
 import { sealSecret, type WhatsAppContext } from '../../src/modules/whatsapp/context';
 import {
-  JOINT_USAGE_LAST_RUN_KEY,
+  JOINT_USAGE_GATE_KEY,
+  JOINT_USAGE_LOCK_KEY,
   jointUsageReport,
+  outsidePrice,
+  outsideVolumes,
   runJointUsage,
-  uncoveredPrice,
 } from '../../src/modules/whatsapp-billing/joint-usage';
 import { invalidateWhatsAppPricingCache } from '../../src/modules/whatsapp-billing/pricing.service';
 import { createTestAccount } from '../helpers/auth';
@@ -27,25 +29,50 @@ useTestDb();
 const w = useWhatsAppWorld();
 
 const RUPEE = 1_000_000;
-const today = () => new Date().toISOString().slice(0, 10);
-const startOfToday = () => new Date(`${today()}T00:00:00Z`);
+const DAY = 86_400_000;
+/** "Now": 20 Dec 10:00 UTC → closed days 18 and 19 Dec (lookback 2); 20 Dec is open. */
+const NOW = new Date('2026-12-20T10:00:00Z');
+const D18 = '2026-12-18';
+const D19 = '2026-12-19';
+const D20 = '2026-12-20';
+/** Shared on 17 Dec → billed from 18 Dec. */
+const SHARED = new Date('2026-12-17T08:00:00Z');
 
 let points: MetaPricingPoint[] = [];
-const pricing = vi.fn(() => Promise.resolve(points));
+const pricing = vi.fn((_token: string, _waba: string, _range: { start: Date; end: Date }) =>
+  Promise.resolve(points),
+);
 const ctx = (): WhatsAppContext => ({
   ...w.ctx,
   meta: { ...w.fake, getPricingAnalytics: pricing },
 });
-const point = (category: string, volume: number, cost: number): MetaPricingPoint => ({
-  start: startOfToday(),
-  end: new Date(startOfToday().getTime() + 86_400_000),
-  country: 'IN',
-  category: category.toUpperCase(),
-  pricingType: 'REGULAR',
-  tier: null,
-  volume,
-  cost,
-});
+const point = (input: {
+  day?: string;
+  category: string;
+  volume: number;
+  cost: number;
+  phone?: string | null;
+  type?: string;
+}): MetaPricingPoint => {
+  const start = new Date(`${input.day ?? D19}T00:00:00Z`);
+  return {
+    start,
+    end: new Date(start.getTime() + DAY),
+    country: 'IN',
+    phone: input.phone === undefined ? P1 : input.phone,
+    category: input.category,
+    pricingType: input.type ?? 'regular',
+    tier: null,
+    volume: input.volume,
+    cost: input.cost,
+  };
+};
+
+/** Display numbers (digits) Meta reports with the PHONE dimension. */
+const P1 = '919000011111';
+const P2 = '919000022222';
+const P3 = '919000033333';
+const WABA = '300000000000001';
 
 let n = 0;
 const account = async (rupees: number, whatsappBilling: Record<string, unknown> | null = null) => {
@@ -64,22 +91,46 @@ const account = async (rupees: number, whatsappBilling: Record<string, unknown> 
   });
   return a;
 };
-const jointChannel = (accountId: Types.ObjectId, over: Record<string, unknown> = {}) =>
-  insertChannel({
+let phoneSeq = 0;
+const jointChannel = (
+  accountId: Types.ObjectId,
+  over: Record<string, unknown> = {},
+  line: Record<string, unknown> = {},
+) => {
+  phoneSeq += 1;
+  return insertChannel({
     accountId,
+    wabaId: WABA,
+    phoneNumberId: String(106540352240000 + phoneSeq),
+    displayPhoneNumber: `+${P1}`,
+    wabaCurrency: 'INR',
     tokenSealed: sealSecret(w.ctx, 'fake_tok_js'),
     creditLine: {
       status: 'attached',
       via: 'pinnacle_joint',
       allocationConfigId: null,
       error: null,
-      at: new Date(),
-      sharedAt: new Date(),
+      at: SHARED,
+      relayedAt: new Date(SHARED.getTime() - 10 * 60_000),
+      sharedAt: SHARED,
+      ...line,
     },
     ...over,
   } as never);
-/** One of our captured messages (Meta cost `metaCost`) on a channel today. */
-const captured = (accountId: Types.ObjectId, channelId: Types.ObjectId, metaCost: number) =>
+};
+/** One of our outgoing messages (send time `at`, billing at `billingAt`). */
+const sent = (
+  accountId: Types.ObjectId,
+  channelId: Types.ObjectId,
+  input: {
+    at: string;
+    billingAt?: string;
+    status?: 'held' | 'captured' | 'late_charged' | 'released';
+    category?: string;
+    metaCategory?: string | null;
+    pricingType?: string | null;
+  },
+) =>
   MessageModel.create({
     accountId,
     channelId,
@@ -90,106 +141,316 @@ const captured = (accountId: Types.ObjectId, channelId: Types.ObjectId, metaCost
     type: 'template',
     status: 'delivered',
     clientId: new Types.ObjectId().toString(),
-    at: new Date(),
+    at: new Date(input.at),
     billing: {
       payer: 'platform',
       market: 'IN',
-      category: 'marketing',
-      estimateMicros: metaCost * 2,
-      priceMicros: metaCost * 2,
-      metaCostMicros: metaCost,
+      category: input.category ?? 'marketing',
+      estimateMicros: 1_000_000,
+      priceMicros: 1_000_000,
+      metaCostMicros: 800_000,
       holdId: null,
-      status: 'captured',
-      at: new Date(),
+      status: input.status ?? 'captured',
+      billable: input.status === 'held' ? null : true,
+      pricingType: input.pricingType ?? (input.status === 'held' ? null : 'regular'),
+      metaCategory: input.metaCategory ?? null,
+      at: new Date(input.billingAt ?? input.at),
     },
   });
 const balance = async (accountId: Types.ObjectId) =>
   (await WalletModel.findOne({ accountId }).lean())?.balanceMicros ?? 0;
-const run = () => runJointUsage(ctx(), { force: true });
+const run = (now = NOW) => runJointUsage(ctx(), { now, force: true });
+const platformAlerts = () =>
+  NotificationModel.countDocuments({ type: 'whatsapp.joint_credit_line_failed' });
+const ledger = (accountId: Types.ObjectId) =>
+  LedgerEntryModel.find({ accountId, 'ref.type': 'usage' }).sort({ createdAt: 1 }).lean();
 
+beforeAll(async () => {
+  // platform bells need a superadmin
+  const platform = await createTestAccount({
+    isPlatform: true,
+    slug: `platform-js-usage-${String(Date.now())}`,
+    name: 'Platform',
+  });
+  await platform.addUser('owner', { platformRole: 'superadmin' });
+});
 beforeEach(async () => {
   points = [];
   pricing.mockClear();
   invalidateWhatsAppPricingCache();
   await WhatsAppJointUsageModel.deleteMany({});
   await WhatsAppChannelModel.deleteMany({});
-  await w.redis.del(JOINT_USAGE_LAST_RUN_KEY);
+  await NotificationModel.deleteMany({ type: 'whatsapp.joint_credit_line_failed' });
+  const keys = await w.redis.keys('wa:joint*');
+  if (keys.length) await w.redis.del(...keys);
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe('outside volume math (JS)', () => {
+  it('compares volumes: a re-categorised message is never outside; excess splits by category', () => {
+    const m = (o: Record<string, number>) => new Map(Object.entries(o)) as never;
+    // Meta billed our 3 utility sends as marketing: same volume → nothing outside
+    expect([...outsideVolumes(m({ marketing: 3 }), m({ utility: 3 })).values()]).toEqual([0, 0]);
+    // 5 more paid messages than ours, spread 4 : 2 over the positive excess → 3 + 2 (sum 5)
+    const out = outsideVolumes(
+      m({ marketing: 6, utility: 2, service: 1 }),
+      m({ marketing: 2, service: 2 }),
+    );
+    expect(out.get('marketing')).toBe(3);
+    expect(out.get('utility')).toBe(2);
+    expect(out.get('service')).toBe(0);
+    // ours ≥ Meta's → nothing (held counts as covered)
+    expect([...outsideVolumes(m({ marketing: 1 }), m({ marketing: 2 })).values()]).toEqual([0]);
+  });
+
+  it('price: Meta per-message cost × volume × (1 + markup), or the fixed price × volume', () => {
+    expect(
+      outsidePrice({
+        outsideVolume: 3,
+        metaVolume: 4,
+        metaCostMicros: 3_000_000,
+        markupBps: 1500,
+        fixedPriceMicros: null,
+      }),
+    ).toEqual({ priceMicros: 2_590_000, metaPartMicros: 2_250_000 });
+    expect(
+      outsidePrice({
+        outsideVolume: 2,
+        metaVolume: 3,
+        metaCostMicros: 2_100_000,
+        markupBps: 1500,
+        fixedPriceMicros: 900_000,
+      }).priceMicros,
+    ).toBe(1_800_000);
+    expect(
+      outsidePrice({
+        outsideVolume: 0,
+        metaVolume: 3,
+        metaCostMicros: 1,
+        markupBps: 1500,
+        fixedPriceMicros: 1,
+      }).priceMicros,
+    ).toBe(0);
+  });
 });
 
 describe('outside-platform usage → wallet (JS)', () => {
-  it('charges only what our messages did not cover, at the markup; a rerun charges nothing', async () => {
+  it('bills closed days only, from the day after the share; a rerun charges nothing', async () => {
     const a = await account(100);
     const ch = await jointChannel(a._id);
-    await captured(a._id, ch._id, 800_000);
-    // Meta billed ₹3.00 of marketing today; we captured ₹0.80 of Meta cost
-    points = [point('marketing', 4, 3)];
+    await sent(a._id, ch._id, { at: `${D19}T09:00:00Z` });
+    points = [
+      point({ category: 'marketing', volume: 4, cost: 3 }),
+      // today is not closed: never billed
+      point({ day: D20, category: 'marketing', volume: 9, cost: 9 }),
+    ];
     const first = await run();
-    expect(first).toMatchObject({ wabas: 1, rows: 1, charged: 1, failed: 0 });
-    // (3.00 − 0.80) × 1.15 = ₹2.53
-    expect(first.chargedMicros).toBe(2_530_000);
-    expect(await balance(a._id)).toBe(100 * RUPEE - 2_530_000);
-    const row = await WhatsAppJointUsageModel.findOne({ accountId: a._id }).lean();
+    expect(first).toMatchObject({ wabas: 1, charged: 1, failed: 0 });
+    expect(pricing.mock.calls[0]?.[2]).toEqual({
+      start: new Date(`${D18}T00:00:00Z`),
+      end: new Date(`${D20}T00:00:00Z`),
+    });
+    // 4 paid − 1 ours = 3 outside × ₹0.75 × 1.15 = ₹2.5875 → ₹2.59
+    expect(first.chargedMicros).toBe(2_590_000);
+    expect(await balance(a._id)).toBe(100 * RUPEE - 2_590_000);
+    const row = await WhatsAppJointUsageModel.findOne({ accountId: a._id, day: D19 }).lean();
     expect(row).toMatchObject({
-      wabaId: ch.wabaId,
-      day: today(),
+      wabaId: WABA,
       category: 'marketing',
       metaVolume: 4,
       metaCostMicros: 3_000_000,
-      capturedMicros: 800_000,
-      recoveredMicros: 2_530_000,
+      ourVolume: 1,
+      outsideVolume: 3,
+      capturedMicros: 750_000,
+      targetMicros: 2_590_000,
+      recoveredMicros: 2_590_000,
+      seq: 1,
     });
-    const entry = await LedgerEntryModel.findOne({
-      accountId: a._id,
-      type: 'whatsapp_charge',
-    }).lean();
+    expect(await WhatsAppJointUsageModel.countDocuments({ day: D20 })).toBe(0);
+    const [entry] = await ledger(a._id);
     expect(entry).toMatchObject({
+      type: 'whatsapp_charge',
+      direction: 'debit',
       status: 'captured',
-      amountMicros: 2_530_000,
-      note: `WhatsApp messages sent outside NotifyNow (Meta bill, ${today()})`,
+      amountMicros: 2_590_000,
+      ref: { type: 'usage', id: `wa-joint:${WABA}:${D19}:marketing` },
+      note: `WhatsApp messages sent outside NotifyNow (Meta bill, ${D19})`,
       breakdown: {
         kind: 'whatsapp',
         waCategory: 'marketing',
-        metaCostMicros: 2_200_000,
-        markupMicros: 330_000,
+        metaCostMicros: 2_250_000,
+        markupMicros: 340_000,
       },
     });
-    // same bill again → nothing more
     expect((await run()).charged).toBe(0);
-    expect(await balance(a._id)).toBe(100 * RUPEE - 2_530_000);
-    // Meta's bill grows → only the difference
-    points = [point('marketing', 5, 4)];
-    const third = await run();
-    expect(third.chargedMicros).toBe(3_680_000 - 2_530_000);
-    // the bill goes down → never refunded
-    points = [point('marketing', 5, 1)];
-    expect((await run()).charged).toBe(0);
-    expect(await balance(a._id)).toBe(100 * RUPEE - 3_680_000);
+    expect(await ledger(a._id)).toHaveLength(1);
     await expectWalletConsistent(a._id);
   });
 
-  it('the same charge key never charges twice (a crash between charge and row update)', async () => {
+  it('skips the share day (paid elsewhere) and days before it', async () => {
     const a = await account(100);
-    await jointChannel(a._id);
-    points = [point('utility', 2, 1)];
-    await run();
-    // the row lost its update: the rerun replays the same key
-    await WhatsAppJointUsageModel.updateMany({}, { $set: { recoveredMicros: 0 } });
-    expect((await run()).charged).toBe(0);
-    expect(
-      await LedgerEntryModel.countDocuments({ accountId: a._id, type: 'whatsapp_charge' }),
-    ).toBe(1);
+    await jointChannel(a._id, {}, { sharedAt: new Date(`${D18}T05:00:00Z`) });
+    points = [
+      point({ day: D18, category: 'marketing', volume: 5, cost: 5 }),
+      point({ day: D19, category: 'marketing', volume: 1, cost: 1 }),
+    ];
+    const res = await run();
+    expect(res.chargedMicros).toBe(1_150_000);
+    expect(await WhatsAppJointUsageModel.countDocuments({ day: D18 })).toBe(0);
   });
 
-  it('fixed-price accounts: the fixed price × the uncovered volume', async () => {
+  it('PHONE points: two accounts on one WABA each pay for their own number; an unknown number is never guessed', async () => {
+    const a = await account(100);
+    const b = await account(100);
+    await jointChannel(a._id, { displayPhoneNumber: `+${P1}` });
+    await jointChannel(b._id, { displayPhoneNumber: `+${P2}` });
+    points = [
+      point({ category: 'marketing', volume: 2, cost: 2, phone: P1 }),
+      point({ category: 'utility', volume: 3, cost: 0.345, phone: P2 }),
+      point({ category: 'marketing', volume: 7, cost: 7, phone: P3 }),
+    ];
+    const res = await run();
+    expect(res).toMatchObject({ wabas: 1, charged: 2, failed: 0 });
+    expect(pricing).toHaveBeenCalledTimes(1);
+    expect(await balance(a._id)).toBe(100 * RUPEE - 2_300_000);
+    // ₹0.345 × 1.15 = ₹0.39675 → ₹0.40
+    expect(await balance(b._id)).toBe(100 * RUPEE - 400_000);
+    expect(await platformAlerts()).toBe(1);
+    // the alert rings once (not every hour)
+    await run();
+    expect(await platformAlerts()).toBe(1);
+  });
+
+  it('a number nobody holds goes to the only joint account on the WABA', async () => {
+    const a = await account(100);
+    await jointChannel(a._id);
+    points = [point({ category: 'marketing', volume: 1, cost: 1, phone: P3 })];
+    expect((await run()).chargedMicros).toBe(1_150_000);
+    expect(await platformAlerts()).toBe(0);
+  });
+
+  it('free customer-service / entry-point points add no volume and cost nothing', async () => {
+    const a = await account(100);
+    await jointChannel(a._id);
+    points = [
+      point({ category: 'marketing', volume: 1, cost: 1 }),
+      point({ category: 'service', volume: 5, cost: 0, type: 'free_customer_service' }),
+      point({ category: 'marketing', volume: 4, cost: 0, type: 'free_entry_point' }),
+    ];
+    const res = await run();
+    expect(res.chargedMicros).toBe(1_150_000);
+    expect(
+      await WhatsAppJointUsageModel.findOne({ accountId: a._id, category: 'marketing' }).lean(),
+    ).toMatchObject({ metaVolume: 1, outsideVolume: 1 });
+    expect(await WhatsAppJointUsageModel.countDocuments({ category: 'service' })).toBe(0);
+  });
+
+  it('a held message counts as ours, and its later capture is not charged again', async () => {
+    const a = await account(100);
+    const ch = await jointChannel(a._id);
+    const m = await sent(a._id, ch._id, { at: `${D19}T12:00:00Z`, status: 'held' });
+    points = [point({ category: 'marketing', volume: 1, cost: 0.86 })];
+    expect((await run()).charged).toBe(0);
+    await MessageModel.updateOne(
+      { _id: m._id },
+      {
+        $set: {
+          'billing.status': 'captured',
+          'billing.billable': true,
+          'billing.pricingType': 'regular',
+          'billing.at': new Date(`${D20}T08:00:00Z`),
+        },
+      },
+    );
+    expect((await run()).charged).toBe(0);
+    expect(await ledger(a._id)).toHaveLength(0);
+  });
+
+  it("day boundary: sent 23:59:58, captured 00:00:03 counts on Meta's (send) day", async () => {
+    const a = await account(100);
+    const ch = await jointChannel(a._id);
+    await sent(a._id, ch._id, { at: `${D18}T23:59:58Z`, billingAt: `${D19}T00:00:03Z` });
+    points = [point({ day: D18, category: 'marketing', volume: 1, cost: 0.86 })];
+    const res = await run();
+    expect(res.charged).toBe(0);
+    expect(await WhatsAppJointUsageModel.findOne({ day: D18 }).lean()).toMatchObject({
+      metaVolume: 1,
+      ourVolume: 1,
+      outsideVolume: 0,
+      targetMicros: 0,
+    });
+    expect(await WhatsAppJointUsageModel.findOne({ day: D19 }).lean()).toBeNull();
+  });
+
+  it('reversible: Meta raises the bill → the difference; lowers it → a correction credit', async () => {
+    const a = await account(100);
+    await jointChannel(a._id);
+    points = [point({ category: 'marketing', volume: 4, cost: 4 })];
+    expect((await run()).chargedMicros).toBe(4_600_000);
+    // a later fetch shows more → only the difference
+    points = [point({ category: 'marketing', volume: 5, cost: 5 })];
+    expect((await run()).chargedMicros).toBe(5_750_000 - 4_600_000);
+    // Meta corrected it down → credit back the excess
+    points = [point({ category: 'marketing', volume: 2, cost: 2 })];
+    const down = await run();
+    expect(down).toMatchObject({ charged: 0, refunded: 1, refundedMicros: 5_750_000 - 2_300_000 });
+    expect(await balance(a._id)).toBe(100 * RUPEE - 2_300_000);
+    const refund = (await ledger(a._id)).at(-1);
+    expect(refund).toMatchObject({
+      type: 'refund',
+      direction: 'credit',
+      amountMicros: 3_450_000,
+      note: `WhatsApp Meta bill correction (${D19})`,
+    });
+    // gone from Meta's bill entirely → everything back, never more
+    points = [];
+    expect((await run()).refundedMicros).toBe(2_300_000);
+    expect(await balance(a._id)).toBe(100 * RUPEE);
+    expect(
+      await WhatsAppJointUsageModel.findOne({ accountId: a._id, day: D19 }).lean(),
+    ).toMatchObject({ targetMicros: 0, recoveredMicros: 0, seq: 4 });
+    expect((await run()).refunded).toBe(0);
+    await expectWalletConsistent(a._id);
+  });
+
+  it('crash-safe: the ledger entry and the usage row commit together (a failed row write posts nothing)', async () => {
+    const a = await account(100);
+    await jointChannel(a._id);
+    points = [point({ category: 'utility', volume: 2, cost: 1 })];
+    // another writer inserted the row after we read "no row": our insert collides
+    await WhatsAppJointUsageModel.create({
+      accountId: a._id,
+      wabaId: WABA,
+      day: D19,
+      category: 'utility',
+      lastFetchedAt: NOW,
+    });
+    const spy = vi.spyOn(WhatsAppJointUsageModel, 'findOne');
+    spy.mockReturnValueOnce({ lean: () => Promise.resolve(null) } as never);
+    const first = await run();
+    expect(first).toMatchObject({ charged: 0, failed: 1 });
+    expect(await ledger(a._id)).toHaveLength(0);
+    expect(await balance(a._id)).toBe(100 * RUPEE);
+    spy.mockRestore();
+    expect((await run()).chargedMicros).toBe(1_150_000);
+    expect(await ledger(a._id)).toHaveLength(1);
+    // recovered comes from the ledger, not the row: a lost row counter never double-charges
+    await WhatsAppJointUsageModel.updateMany({}, { $set: { recoveredMicros: 0 } });
+    expect((await run()).charged).toBe(0);
+    await expectWalletConsistent(a._id);
+  });
+
+  it('fixed-price accounts: the fixed price × the outside volume', async () => {
     const a = await account(100, { markupBps: null, fixedPrices: { marketing: 900_000 } });
     const ch = await jointChannel(a._id);
-    await captured(a._id, ch._id, 700_000);
-    points = [point('marketing', 3, 2.1)];
-    // 2 messages not covered × ₹0.90
+    await sent(a._id, ch._id, { at: `${D19}T10:00:00Z` });
+    points = [point({ category: 'marketing', volume: 3, cost: 2.1 })];
     expect((await run()).chargedMicros).toBe(1_800_000);
   });
 
-  it('a wallet below zero gets the late-charge bell', async () => {
+  it('the bell names the day of messages sent outside NotifyNow', async () => {
     const t = await createTestAccount();
     await t.addUser('owner');
     await credit({
@@ -200,19 +461,62 @@ describe('outside-platform usage → wallet (JS)', () => {
       idempotencyKey: 'js-seed-negative',
     });
     await jointChannel(t.account._id);
-    points = [point('marketing', 1, 1)];
+    points = [point({ category: 'marketing', volume: 1, cost: 1 })];
     await run();
     expect(await balance(t.account._id)).toBeLessThan(0);
     await expectWalletConsistent(t.account._id);
-    expect(
-      await NotificationModel.countDocuments({
-        accountId: t.account._id,
-        type: 'wallet.whatsapp_late_charge',
-      }),
-    ).toBe(1);
+    const bell = await NotificationModel.findOne({
+      accountId: t.account._id,
+      type: 'wallet.whatsapp_late_charge',
+    }).lean();
+    expect(bell?.body).toContain(`weren't sent through NotifyNow (${D19})`);
+    // nothing outside → no bell
+    await NotificationModel.deleteMany({ accountId: t.account._id });
+    await run();
+    expect(await NotificationModel.countDocuments({ accountId: t.account._id })).toBe(0);
   });
 
-  it('skips non-JS, not-yet-shared and managed numbers; Meta errors are counted', async () => {
+  it('a WABA not billed in INR, or an unreadable cost: skipped (no charge) and support alerted', async () => {
+    const a = await account(100);
+    await jointChannel(a._id, { wabaCurrency: 'USD' });
+    points = [point({ category: 'marketing', volume: 1, cost: 1 })];
+    expect((await run()).charged).toBe(0);
+    expect(pricing).not.toHaveBeenCalled();
+    expect(await platformAlerts()).toBe(1);
+    await WhatsAppChannelModel.deleteMany({});
+    await NotificationModel.deleteMany({ type: 'whatsapp.joint_credit_line_failed' });
+    await jointChannel(a._id);
+    points = [point({ category: 'marketing', volume: 1, cost: Number.NaN })];
+    expect((await run()).charged).toBe(0);
+    expect(await platformAlerts()).toBe(1);
+    expect(await ledger(a._id)).toHaveLength(0);
+  });
+
+  it('picks WABAs by relay; never-shared lines bill nothing (alert if Meta bills); a disconnected number alerts once', async () => {
+    const a = await account(100);
+    await jointChannel(
+      a._id,
+      {},
+      { status: 'failed', sharedAt: null, relayedAt: new Date(`${D18}T09:00:00Z`) },
+    );
+    points = [point({ category: 'marketing', volume: 2, cost: 2 })];
+    expect((await run()).charged).toBe(0);
+    expect(await platformAlerts()).toBe(1);
+    expect(await ledger(a._id)).toHaveLength(0);
+
+    await WhatsAppChannelModel.deleteMany({});
+    await NotificationModel.deleteMany({ type: 'whatsapp.joint_credit_line_failed' });
+    const b = await account(100);
+    await jointChannel(b._id, { status: 'disconnected', tokenSealed: null });
+    await jointChannel(b._id, { displayPhoneNumber: `+${P1}` }, { status: 'suspended' });
+    points = [point({ category: 'marketing', volume: 1, cost: 1 })];
+    const res = await run();
+    expect(res).toMatchObject({ failed: 0, chargedMicros: 1_150_000 });
+    await run();
+    expect(await platformAlerts()).toBe(1);
+  });
+
+  it('skips non-JS, pending and managed numbers; Meta errors are counted', async () => {
     const a = await account(100);
     await insertChannel({ accountId: a._id, tokenSealed: sealSecret(w.ctx, 'x') });
     await insertChannel({
@@ -220,10 +524,8 @@ describe('outside-platform usage → wallet (JS)', () => {
       provider: 'pinnacle',
       creditLine: { status: 'partner_active' },
     } as never);
-    await jointChannel(a._id, {
-      creditLine: { status: 'pending_share', via: 'pinnacle_joint', sharedAt: null },
-    });
-    points = [point('marketing', 1, 1)];
+    await jointChannel(a._id, {}, { status: 'pending_share', sharedAt: null });
+    points = [point({ category: 'marketing', volume: 1, cost: 1 })];
     expect(await run()).toMatchObject({ wabas: 0, charged: 0 });
     expect(pricing).not.toHaveBeenCalled();
     const b = await account(100);
@@ -232,51 +534,38 @@ describe('outside-platform usage → wallet (JS)', () => {
     expect((await run()).failed).toBe(1);
   });
 
-  it('runs every usageEveryHours (the hourly schedule skips until due)', async () => {
-    const now = new Date();
-    await runJointUsage(ctx(), { now });
-    expect((await runJointUsage(ctx(), { now: new Date(now.getTime() + 3_600_000) })).skipped).toBe(
+  it('an atomic SET NX gate runs it every usageEveryHours; a held run lock skips', async () => {
+    expect((await runJointUsage(ctx(), { now: NOW })).skipped).toBeUndefined();
+    expect(await w.redis.pttl(JOINT_USAGE_GATE_KEY)).toBeGreaterThan(5 * 3_600_000);
+    expect((await runJointUsage(ctx(), { now: new Date(NOW.getTime() + 3_600_000) })).skipped).toBe(
       'not_due',
     );
-    expect(
-      (await runJointUsage(ctx(), { now: new Date(now.getTime() + 6 * 3_600_000) })).skipped,
-    ).toBeUndefined();
+    await w.redis.del(JOINT_USAGE_GATE_KEY);
+    await w.redis.set(JOINT_USAGE_LOCK_KEY, '1', 'PX', 60_000);
+    expect((await run()).skipped).toBe('running');
+    await w.redis.del(JOINT_USAGE_LOCK_KEY);
+    expect((await run()).skipped).toBeUndefined();
+    expect(await w.redis.exists(JOINT_USAGE_LOCK_KEY)).toBe(0);
   });
 
-  it('price helper: nothing uncovered → 0; markup rounds up to the paisa', () => {
-    expect(
-      uncoveredPrice({
-        uncoveredMicros: 0,
-        uncoveredVolume: 3,
-        markupBps: 1500,
-        fixedPriceMicros: 1,
-      }),
-    ).toBe(0);
-    expect(
-      uncoveredPrice({
-        uncoveredMicros: 1,
-        uncoveredVolume: 1,
-        markupBps: 1500,
-        fixedPriceMicros: null,
-      }),
-    ).toBe(10_000);
-  });
-
-  it('superadmin report: rows with account names + totals; ranges over 92 days refused', async () => {
+  it('superadmin report: rows with account names + totals; bad ranges refused', async () => {
     const a = await account(100);
     await jointChannel(a._id);
-    points = [point('marketing', 2, 2)];
+    points = [point({ category: 'marketing', volume: 2, cost: 2 })];
     await run();
-    const report = await jointUsageReport({ accountId: a._id.toString() });
+    const report = await jointUsageReport({ accountId: a._id.toString() }, NOW);
     expect(report.rows).toEqual([
       expect.objectContaining({
         accountId: a._id.toString(),
         accountName: a.name,
-        day: today(),
+        day: D19,
         category: 'marketing',
         metaVolume: 2,
+        ourVolume: 0,
+        outsideVolume: 2,
         metaCostMicros: 2_000_000,
         capturedMicros: 0,
+        targetMicros: 2_300_000,
         recoveredMicros: 2_300_000,
       }),
     ]);

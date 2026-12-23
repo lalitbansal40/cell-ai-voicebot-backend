@@ -188,6 +188,21 @@ export const cells = (line: string): string[] => {
 };
 
 /** `"0.8631"` / `"₹0.8631"` / `"INR 1.15"` → micros (≤ 6 decimals, string math only). */
+/**
+ * A `pricing_analytics` cost (major units, a JSON number such as `10.36` or `1e-7`) →
+ * micros; anything not a finite number ≥ 0 → null (the caller skips the point and alerts).
+ */
+export const metaCostToMicros = (cost: unknown): number | null => {
+  const n = typeof cost === 'number' ? cost : typeof cost === 'string' ? Number(cost) : NaN;
+  if (!Number.isFinite(n) || n < 0) return null;
+  const micros = Math.round(n * 1e6);
+  return Number.isSafeInteger(micros) ? micros : null;
+};
+
+/** Meta's paid points (`REGULAR`); free customer-service / entry-point points cost nothing. */
+export const isRegularPoint = (pricingType: string | null | undefined): boolean =>
+  (pricingType ?? 'regular').toLowerCase() === 'regular';
+
 export const rateToMicros = (text: string): number | null => {
   const t = text.replace(/₹|inr/gi, '').trim();
   if (!/^\d{1,6}(\.\d{1,6})?$/.test(t)) return null;
