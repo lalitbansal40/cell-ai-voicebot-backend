@@ -480,8 +480,12 @@ export const createWhatsAppService = (ctx: WhatsAppContext, hooks: WhatsAppServi
         } else if (step === 'billing') {
           // until a credit line is attached, the account setting decides (a superadmin
           // may switch a failing account to "customer pays Meta" before Retry setup)
-          if (ch.creditLine.status !== 'attached')
+          // JS: a joint row is platform-paid for good (Pinnacle's line stays on the WABA)
+          if (ch.creditLine.via === 'pinnacle_joint') {
+            if (ch.metaPayer !== 'platform') apply({ metaPayer: 'platform' });
+          } else if (ch.creditLine.status !== 'attached') {
             apply({ metaPayer: await accountPayer(ch.accountId) });
+          }
           waba ??= await clientFor(ctx, ch).getWaba(token, ch.wabaId);
           const billing = await setupBilling(ctx, ch, token, waba);
           apply(billing.patch);
@@ -702,7 +706,12 @@ export const createWhatsAppService = (ctx: WhatsAppContext, hooks: WhatsAppServi
         tokenSealed: sealSecret(ctx, token),
         ...tokenPatch(info, now),
         // a credit line can't be removed from a WABA: keep the payer once attached
-        metaPayer: reuse?.creditLine.status === 'attached' ? reuse.metaPayer : metaPayer,
+        // (JS: a joint row keeps it too — Pinnacle's line stays on the WABA)
+        metaPayer:
+          reuse &&
+          (reuse.creditLine.status === 'attached' || reuse.creditLine.via === 'pinnacle_joint')
+            ? reuse.metaPayer
+            : metaPayer,
         connectedBy: input.actor.id,
         connectedAt: now,
         disconnectedBy: null,
@@ -1652,6 +1661,12 @@ export const createWhatsAppService = (ctx: WhatsAppContext, hooks: WhatsAppServi
       .select(SECRET_FIELDS)
       .lean<WhatsAppChannelDoc>();
     if (!channel) throw new NotFoundError('WhatsApp number not found');
+    if (channel.creditLine.via === 'pinnacle_joint') {
+      throw new ConflictError(
+        'CONFLICT_INVALID_STATE',
+        "This number uses the Joint Solution credit line — confirm isn't available; use Share now instead.",
+      );
+    }
     if (
       confirmed !== true ||
       channel.provider !== 'meta' ||
@@ -1674,6 +1689,7 @@ export const createWhatsAppService = (ctx: WhatsAppContext, hooks: WhatsAppServi
         status: 'action_needed',
         'statusReason.step': 'billing',
         'creditLine.status': 'failed',
+        'creditLine.via': { $ne: 'pinnacle_joint' },
       },
       {
         $set: {

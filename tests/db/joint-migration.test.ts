@@ -12,26 +12,48 @@ const db = () => {
 };
 
 describe('0034-joint-credit-line', () => {
-  it('defaults every existing credit line to via null (status untouched), idempotent, reversible', async () => {
+  it('stamps existing platform-paid Meta rows platform_meta (others null), idempotent, reversible', async () => {
     const migration = MIGRATIONS.find((item) => item.name === '0034-joint-credit-line');
     if (!migration) throw new Error('0034 migration missing');
     expect(MIGRATIONS.at(-1)).toBe(migration);
     const channels = db().collection('whatsappChannels');
     const attached = new Types.ObjectId();
+    const failedBsp = new Types.ObjectId();
     const managed = new Types.ObjectId();
+    const customer = new Types.ObjectId();
     await channels.insertMany([
       {
         _id: attached,
+        provider: 'meta',
+        metaPayer: 'platform',
         creditLine: { status: 'attached', allocationConfigId: 'a1', error: null, at: new Date() },
       },
-      { _id: managed, creditLine: { status: 'partner_active' } },
+      {
+        _id: failedBsp,
+        provider: 'meta',
+        metaPayer: 'platform',
+        creditLine: { status: 'failed', allocationConfigId: null, error: 'x', at: null },
+      },
+      {
+        _id: managed,
+        provider: 'pinnacle',
+        metaPayer: 'platform',
+        creditLine: { status: 'partner_active' },
+      },
+      {
+        _id: customer,
+        provider: 'meta',
+        metaPayer: 'customer',
+        creditLine: { status: 'not_needed' },
+      },
     ]);
     await migration.up(db());
     await migration.up(db());
-    const rows = await channels.find({ _id: { $in: [attached, managed] } }).toArray();
+    const rows = await channels
+      .find({ _id: { $in: [attached, failedBsp, managed, customer] } })
+      .toArray();
     for (const row of rows) {
       expect(row.creditLine).toMatchObject({
-        via: null,
         relayedAt: null,
         sharedAt: null,
         suspendedAt: null,
@@ -40,6 +62,12 @@ describe('0034-joint-credit-line', () => {
         attempts: 0,
       });
     }
+    const viaOf = (id: Types.ObjectId) =>
+      (rows.find((r) => r._id.equals(id))?.creditLine as { via?: unknown }).via;
+    expect(viaOf(attached)).toBe('platform_meta');
+    expect(viaOf(failedBsp)).toBe('platform_meta');
+    expect(viaOf(managed)).toBeNull();
+    expect(viaOf(customer)).toBeNull();
     expect(rows.find((r) => r._id.equals(attached))?.creditLine).toMatchObject({
       status: 'attached',
       allocationConfigId: 'a1',

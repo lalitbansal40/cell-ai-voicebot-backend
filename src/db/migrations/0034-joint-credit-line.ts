@@ -1,29 +1,32 @@
 import type { Migration } from '../migrate';
 
+const JS_DEFAULTS = {
+  'creditLine.relayedAt': null,
+  'creditLine.sharedAt': null,
+  'creditLine.suspendedAt': null,
+  'creditLine.suspendedBy': null,
+  'creditLine.suspendReason': null,
+  'creditLine.attempts': 0,
+};
+
 /**
- * JS: Pinnacle Joint Solution credit line. Defaults only — every existing channel gets
- * `creditLine.via: null` (and empty JS fields), so numbers onboarded before keep working
- * exactly as before. Adds the share-job index and the `whatsappJointUsage` collection.
+ * JS: Pinnacle Joint Solution credit line. Numbers onboarded before never move to the joint
+ * path: every existing platform-paid Meta-direct row (attached or not) is stamped
+ * `creditLine.via: 'platform_meta'` (the BSP attach / admin confirm stays theirs); every
+ * other row gets `via: null`. Only rows created afterwards (`via` null, platform-paid) may
+ * take Pinnacle's line. Adds the share-job index and the `whatsappJointUsage` collection.
  * Additive and idempotent.
  */
 export const jointCreditLineMigration: Migration = {
   name: '0034-joint-credit-line',
   up: async (db) => {
     const channels = db.collection('whatsappChannels');
+    const fresh = { creditLine: { $type: 'object' }, 'creditLine.via': { $exists: false } };
     await channels.updateMany(
-      { creditLine: { $type: 'object' }, 'creditLine.via': { $exists: false } },
-      {
-        $set: {
-          'creditLine.via': null,
-          'creditLine.relayedAt': null,
-          'creditLine.sharedAt': null,
-          'creditLine.suspendedAt': null,
-          'creditLine.suspendedBy': null,
-          'creditLine.suspendReason': null,
-          'creditLine.attempts': 0,
-        },
-      },
+      { ...fresh, metaPayer: 'platform', provider: { $ne: 'pinnacle' } },
+      { $set: { 'creditLine.via': 'platform_meta', ...JS_DEFAULTS } },
     );
+    await channels.updateMany(fresh, { $set: { 'creditLine.via': null, ...JS_DEFAULTS } });
     await channels.createIndex(
       { 'creditLine.status': 1, 'creditLine.relayedAt': 1 },
       {
