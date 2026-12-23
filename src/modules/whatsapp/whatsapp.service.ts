@@ -76,6 +76,7 @@ import {
   type WhatsAppContext,
 } from './context';
 import { metaApiError, notReady, signupError, signupFailed } from './errors';
+import { createJointCreditLineService } from './joint-credit-line.service';
 import { createMetaCallingService } from './meta-calling.service';
 import { PINNACLE_SECRET_HEADER, pinnacleWebhookUrl } from './pinnacle-webhooks.service';
 import { noteProviderError } from './provider-alerts';
@@ -784,6 +785,11 @@ export const createWhatsAppService = (ctx: WhatsAppContext, hooks: WhatsAppServi
     await connected(run.channel);
     return { channel: channelListItem(run.channel), outcome: outcomeOf(run.channel) };
   };
+
+  // JS: Pinnacle Joint Solution credit line (share job, superadmin share / pause / resume)
+  const joint = createJointCreditLineService(ctx, {
+    resume: (channel, actor) => retrySetup(channel.accountId, channel._id.toString(), actor),
+  });
 
   /**
    * "Register number" (and the PIN form): registers the number on the Cloud API — at
@@ -1942,6 +1948,11 @@ export const createWhatsAppService = (ctx: WhatsAppContext, hooks: WhatsAppServi
     resetManagedWebhook,
     setManagedCreditLine,
     confirmCreditLine,
+    // JS: Pinnacle Joint Solution credit line
+    jointShareSweep: joint.sweep,
+    jointShareNow: joint.shareNow,
+    jointDisable: joint.disable,
+    jointEnable: joint.enable,
     /** For tests / audits: the last 4 digits helper. */
     phoneLast4,
   };

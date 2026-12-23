@@ -6,6 +6,9 @@ import { AppError } from '../../shared/errors/app-error';
 /** Queue `whatsapp` job names. */
 export const WEBHOOK_PROCESS_JOB = 'webhook.process';
 export const WHATSAPP_HEALTH_JOB = 'whatsapp-health';
+/** JS: shares Pinnacle's Joint Solution credit line with relayed numbers (job scheduler id too). */
+export const WHATSAPP_JOINT_SHARE_JOB = 'whatsapp.joint_share';
+export const WHATSAPP_JOINT_SHARE_CRON = '*/2 * * * *';
 
 /** BullMQ job ids never contain `:`. */
 export const webhookJobId = (eventId: string): string => `wa-event-${eventId}`;

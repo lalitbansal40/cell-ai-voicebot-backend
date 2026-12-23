@@ -68,7 +68,7 @@ export interface CallingHooks {
 export interface HandlerContext {
   ctx: WhatsAppContext;
   service: Pick<WhatsAppService, 'syncChannel'> &
-    Partial<Pick<WhatsAppService, 'sweepMetaCalling'>>;
+    Partial<Pick<WhatsAppService, 'sweepMetaCalling' | 'jointShareSweep'>>;
   inbox?: InboxHooks;
   templates?: TemplateHooks;
   calling?: CallingHooks;

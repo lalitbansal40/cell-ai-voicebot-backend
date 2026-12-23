@@ -40,6 +40,8 @@ import { runHealthPass, WHATSAPP_HEALTH_CRON } from '../../../modules/whatsapp/h
 import {
   WEBHOOK_PROCESS_JOB,
   WHATSAPP_HEALTH_JOB,
+  WHATSAPP_JOINT_SHARE_CRON,
+  WHATSAPP_JOINT_SHARE_JOB,
   type WebhookJobData,
 } from '../../../modules/whatsapp/jobs';
 import type { HandlerContext } from '../../../modules/whatsapp/webhook-handlers';
@@ -114,6 +116,10 @@ export const processWhatsAppJob =
       return { status: await processWebhookEvent(h, eventId, { finalAttempt: finalAttempt() }) };
     }
     if (job.name === WHATSAPP_HEALTH_JOB) return runHealthPass(h.service);
+    // JS: Pinnacle Joint Solution credit line — share relayed numbers, then resume their setup
+    if (job.name === WHATSAPP_JOINT_SHARE_JOB) {
+      return h.service.jointShareSweep ? h.service.jointShareSweep() : { skipped: true };
+    }
     // Phase 12: calls events stored before calling existed are never replayed
     if (job.name === CALLING_JOBS.backfillIgnore) {
       return { ignored: await ignoreStaleCallEvents(h.ctx) };
@@ -254,6 +260,12 @@ export const startWhatsAppWorker = async (
     WHATSAPP_HEALTH_JOB,
     { pattern: WHATSAPP_HEALTH_CRON, tz: 'UTC' },
     { name: WHATSAPP_HEALTH_JOB },
+  );
+  // JS: Joint Solution credit line shares (every 2 minutes; nothing to do = a cheap query)
+  await queue.upsertJobScheduler(
+    WHATSAPP_JOINT_SHARE_JOB,
+    { pattern: WHATSAPP_JOINT_SHARE_CRON, tz: 'UTC' },
+    { name: WHATSAPP_JOINT_SHARE_JOB },
   );
   // Phase 11: one template sync per WABA every day (04:10 IST)
   await queue.upsertJobScheduler(
