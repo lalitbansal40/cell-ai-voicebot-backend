@@ -11,6 +11,7 @@ import { ContactModel } from '../../src/db/models/contact.model';
 import { FlowVersionModel } from '../../src/db/models/flow-version.model';
 import { FlowModel } from '../../src/db/models/flow.model';
 import { MetaWebhookEventModel } from '../../src/db/models/meta-webhook-event.model';
+import { PlatformSettingsModel } from '../../src/db/models/platform-settings.model';
 import { UserModel } from '../../src/db/models/user.model';
 import { WebhookEndpointModel } from '../../src/db/models/webhook-endpoint.model';
 import { WhatsAppChannelModel } from '../../src/db/models/whatsapp-channel.model';
@@ -89,6 +90,11 @@ const seed = async (keys = OLD) => {
     voiceApi: { credentials: { mode: 'own', tokenSealed: v('cell24x7') } },
     sipTrunk: { host: 'sip.carrier.in', passwordSealed: v('trunk') },
   });
+  // JS: the Pinnacle console API key in the platform setting
+  await PlatformSettingsModel.collection.insertOne({
+    key: 'whatsappJointSolution',
+    value: { enabled: false, consoleApiKeySealed: v('joint-console') },
+  });
 };
 
 /** Every sealed value now in the database. */
@@ -115,6 +121,7 @@ beforeEach(async () => {
       FlowModel,
       ContactModel,
       UserModel,
+      PlatformSettingsModel,
     ]
       .map((m) => m.collection.deleteMany({}))
       .concat(AccountModel.collection.deleteMany({ name: 'Sealed Co' }))

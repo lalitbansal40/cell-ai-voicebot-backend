@@ -1,5 +1,5 @@
 import { Types } from 'mongoose';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { graphError, MetaApiError, type MetaClient } from '../../src/core/meta';
 import type { WhatsAppChannelDoc } from '../../src/db/models/whatsapp-channel.model';
@@ -22,6 +22,19 @@ import {
   RenameChannelBody,
 } from '../../src/modules/whatsapp/whatsapp.schema';
 import { testEnv } from '../helpers/test-app';
+
+// Pure units: no Mongo here, so the Joint Solution setting reads as the default (off).
+vi.mock('../../src/modules/whatsapp/joint-solution-config', async (original) => ({
+  ...(await original<object>()),
+  getJointSolutionSettings: () =>
+    Promise.resolve({
+      enabled: false,
+      consoleApiKeySealed: null,
+      currency: 'INR',
+      shareDelayMinutes: 4,
+      usageEveryHours: 6,
+    }),
+}));
 
 const now = new Date('2026-10-22T10:00:00Z');
 const channel = (over: Partial<WhatsAppChannelDoc> = {}): WhatsAppChannelDoc =>

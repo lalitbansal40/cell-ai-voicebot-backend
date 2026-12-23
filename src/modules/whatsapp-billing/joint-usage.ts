@@ -282,11 +282,11 @@ export const runJointUsage = async (
 
 /** `GET /admin/whatsapp/joint-usage` — rows (newest day first) + totals; ≤ 92 days. */
 export const jointUsageReport = async (
-  query: { accountId?: string | undefined; from?: string | undefined; to?: string | undefined },
+  input: { accountId?: string | undefined; from?: string | undefined; to?: string | undefined },
   now = new Date(),
 ) => {
-  const to = query.to ?? dayOf(now);
-  const from = query.from ?? dayOf(new Date(Date.parse(`${to}T00:00:00Z`) - 29 * DAY));
+  const to = input.to ?? dayOf(now);
+  const from = input.from ?? dayOf(new Date(Date.parse(`${to}T00:00:00Z`) - 29 * DAY));
   const span = (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / DAY;
   if (span < 0)
     throw new ValidationError([{ path: 'from', message: 'from must be on or before to' }]);
@@ -299,7 +299,7 @@ export const jointUsageReport = async (
     ]);
   }
   const rows = await WhatsAppJointUsageModel.find({
-    ...(query.accountId ? { accountId: new Types.ObjectId(query.accountId) } : {}),
+    ...(input.accountId ? { accountId: new Types.ObjectId(input.accountId) } : {}),
     day: { $gte: from, $lte: to },
   })
     .sort({ day: -1, accountId: 1, wabaId: 1, category: 1 })

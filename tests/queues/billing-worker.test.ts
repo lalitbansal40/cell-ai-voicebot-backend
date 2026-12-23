@@ -40,6 +40,7 @@ describe('billing worker', () => {
       'billing.reconcile',
       'billing.whatsapp_call_reap_holds',
       'billing.whatsapp_call_reconcile',
+      'billing.whatsapp_joint_usage',
       'billing.whatsapp_reap_holds',
       'billing.whatsapp_reconcile',
       'invoice.render',
