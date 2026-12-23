@@ -455,7 +455,8 @@ export const processSend = async (
       // Repeat the campaign guards after sleeping, before taking the actual send slot.
     }
     const { waMessageId } = await api.sendMessage(token, channel.phoneNumberId, payload);
-    await update(m, 'queued', { waMessageId, error: null }, 'accepted', now);
+    // the real send time (`now` is when the job started; a rate-limit wait may sit between)
+    await update(m, 'queued', { waMessageId, error: null, sentAt: new Date() }, 'accepted', now);
     await trackCampaignMessage({ _id: m._id, status: 'accepted' });
     return { kind: 'accepted', waMessageId };
   } catch (err) {

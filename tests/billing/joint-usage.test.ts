@@ -10,7 +10,11 @@ import { NotificationModel } from '../../src/db/models/notification.model';
 import { WalletModel } from '../../src/db/models/wallet.model';
 import { WhatsAppChannelModel } from '../../src/db/models/whatsapp-channel.model';
 import { WhatsAppJointUsageModel } from '../../src/db/models/whatsapp-joint-usage.model';
+import { ledgerRows } from '../../src/modules/analytics/definitions';
+import { getUsage } from '../../src/modules/wallet/usage.service';
 import { sealSecret, type WhatsAppContext } from '../../src/modules/whatsapp/context';
+import { releaseJointLock, takeJointLock } from '../../src/modules/whatsapp/joint-locks';
+import { marginReport } from '../../src/modules/whatsapp-billing/admin.service';
 import {
   JOINT_USAGE_GATE_KEY,
   JOINT_USAGE_LOCK_KEY,
@@ -80,6 +84,7 @@ const account = async (rupees: number, whatsappBilling: Record<string, unknown> 
   const a = await AccountModel.create({
     name: `JS usage ${String(n)}`,
     slug: `js-usage-${String(n)}-${String(Date.now())}`,
+    timezone: 'UTC',
     ...(whatsappBilling ? { whatsappBilling } : {}),
   });
   await credit({
@@ -104,6 +109,8 @@ const jointChannel = (
     phoneNumberId: String(106540352240000 + phoneSeq),
     displayPhoneNumber: `+${P1}`,
     wabaCurrency: 'INR',
+    // held its number long before the billed days (PHONE attribution checks the day)
+    connectedAt: new Date('2026-12-01T00:00:00Z'),
     tokenSealed: sealSecret(w.ctx, 'fake_tok_js'),
     creditLine: {
       status: 'attached',
@@ -124,6 +131,8 @@ const sent = (
   channelId: Types.ObjectId,
   input: {
     at: string;
+    /** When Meta accepted it (default: none → `at` counts). */
+    sentAt?: string;
     billingAt?: string;
     status?: 'held' | 'captured' | 'late_charged' | 'released';
     category?: string;
@@ -142,6 +151,7 @@ const sent = (
     status: 'delivered',
     clientId: new Types.ObjectId().toString(),
     at: new Date(input.at),
+    sentAt: input.sentAt ? new Date(input.sentAt) : null,
     billing: {
       payer: 'platform',
       market: 'IN',
@@ -309,10 +319,13 @@ describe('outside-platform usage → wallet (JS)', () => {
     points = [
       point({ category: 'marketing', volume: 2, cost: 2, phone: P1 }),
       point({ category: 'utility', volume: 3, cost: 0.345, phone: P2 }),
-      point({ category: 'marketing', volume: 7, cost: 7, phone: P3 }),
+      // a number nobody held on D18 (several accounts on the WABA): that day is left as is
+      point({ day: D18, category: 'marketing', volume: 7, cost: 7, phone: P3 }),
+      point({ day: D18, category: 'marketing', volume: 1, cost: 1, phone: P1 }),
     ];
     const res = await run();
     expect(res).toMatchObject({ wabas: 1, charged: 2, failed: 0 });
+    expect(await WhatsAppJointUsageModel.countDocuments({ day: D18 })).toBe(0);
     expect(pricing).toHaveBeenCalledTimes(1);
     expect(await balance(a._id)).toBe(100 * RUPEE - 2_300_000);
     // ₹0.345 × 1.15 = ₹0.39675 → ₹0.40
@@ -408,11 +421,134 @@ describe('outside-platform usage → wallet (JS)', () => {
     points = [];
     expect((await run()).refundedMicros).toBe(2_300_000);
     expect(await balance(a._id)).toBe(100 * RUPEE);
+    // each correction gives back Meta cost and markup in the charge's proportion
+    const entries = await ledger(a._id);
+    const net = (field: 'metaCostMicros' | 'markupMicros') =>
+      entries.reduce(
+        (t, e) =>
+          t +
+          (e.direction === 'debit' ? 1 : -1) *
+            ((e.breakdown as Record<string, number>)[field] ?? 0),
+        0,
+      );
+    expect(net('metaCostMicros')).toBe(0);
+    expect(net('markupMicros')).toBe(0);
+    expect(entries.at(-1)?.breakdown).toMatchObject({
+      metaCostMicros: 2_000_000,
+      markupMicros: 300_000,
+    });
     expect(
       await WhatsAppJointUsageModel.findOne({ accountId: a._id, day: D19 }).lean(),
     ).toMatchObject({ targetMicros: 0, recoveredMicros: 0, seq: 4 });
     expect((await run()).refunded).toBe(0);
     await expectWalletConsistent(a._id);
+  });
+
+  it('send time: queued 23:58, sent 00:03 counts on the day Meta accepted it', async () => {
+    const a = await account(100);
+    const ch = await jointChannel(a._id);
+    await sent(a._id, ch._id, { at: `${D18}T23:58:00Z`, sentAt: `${D19}T00:03:00Z` });
+    points = [point({ day: D19, category: 'marketing', volume: 1, cost: 0.86 })];
+    expect((await run()).charged).toBe(0);
+    expect(await WhatsAppJointUsageModel.findOne({ day: D19 }).lean()).toMatchObject({
+      ourVolume: 1,
+      outsideVolume: 0,
+    });
+  });
+
+  it("nets the whole window: our surplus one day cancels Meta's excess the next", async () => {
+    const a = await account(100);
+    const ch = await jointChannel(a._id);
+    // Meta counted one of our D18 sends on D19
+    await sent(a._id, ch._id, { at: `${D18}T10:00:00Z` });
+    await sent(a._id, ch._id, { at: `${D18}T23:59:59Z` });
+    await sent(a._id, ch._id, { at: `${D19}T10:00:00Z` });
+    points = [
+      point({ day: D18, category: 'marketing', volume: 1, cost: 0.86 }),
+      point({ day: D19, category: 'marketing', volume: 2, cost: 1.72 }),
+    ];
+    expect((await run()).charged).toBe(0);
+    // one really outside message on top → charged once, on the day Meta's count beat ours
+    points = [
+      point({ day: D18, category: 'marketing', volume: 1, cost: 0.86 }),
+      point({ day: D19, category: 'marketing', volume: 3, cost: 2.58 }),
+    ];
+    const res = await run();
+    expect(res).toMatchObject({ charged: 1, chargedMicros: 990_000 });
+    expect(await WhatsAppJointUsageModel.findOne({ day: D19 }).lean()).toMatchObject({
+      outsideVolume: 1,
+    });
+  });
+
+  it('4 closed days: a late charge on its send day stays covered; the day before is netting only', async () => {
+    const a = await account(100);
+    // shared 13 Dec → billed from 14 Dec; posted window 16–19 Dec, 15 Dec nets only
+    const ch = await jointChannel(a._id, {}, { sharedAt: new Date('2026-12-13T08:00:00Z') });
+    await sent(a._id, ch._id, {
+      at: '2026-12-16T10:00:00Z',
+      status: 'late_charged',
+      billingAt: '2026-12-19T11:00:00Z',
+    });
+    points = [
+      point({ day: '2026-12-15', category: 'utility', volume: 5, cost: 0.575 }),
+      point({ day: '2026-12-16', category: 'marketing', volume: 1, cost: 0.86 }),
+    ];
+    const res = await run();
+    expect(pricing.mock.calls[0]?.[2].start).toEqual(new Date('2026-12-15T00:00:00Z'));
+    expect(res.charged).toBe(0);
+    expect(await WhatsAppJointUsageModel.countDocuments({ day: '2026-12-15' })).toBe(0);
+    expect(await WhatsAppJointUsageModel.findOne({ day: '2026-12-16' }).lean()).toMatchObject({
+      ourVolume: 1,
+      outsideVolume: 0,
+    });
+  });
+
+  it('a number that moved to another account keeps each day with the account that held it', async () => {
+    const a = await account(100);
+    const b = await account(100);
+    await jointChannel(a._id, {
+      status: 'disconnected',
+      tokenSealed: null,
+      disconnectedAt: new Date(`${D18}T12:00:00Z`),
+    });
+    await jointChannel(b._id, { connectedAt: new Date(`${D19}T08:00:00Z`) });
+    points = [
+      point({ day: D18, category: 'marketing', volume: 1, cost: 1 }),
+      point({ day: D19, category: 'marketing', volume: 2, cost: 2 }),
+    ];
+    const first = await run();
+    expect(first).toMatchObject({ charged: 2, refunded: 0, failed: 0 });
+    expect(await balance(a._id)).toBe(100 * RUPEE - 1_150_000);
+    expect(await balance(b._id)).toBe(100 * RUPEE - 2_300_000);
+    // later runs never refund A's day
+    const again = await run();
+    expect(again).toMatchObject({ charged: 0, refunded: 0 });
+    expect(await balance(a._id)).toBe(100 * RUPEE - 1_150_000);
+  });
+
+  it('spend reports net the corrections: usage chart, wallet spend and margin agree', async () => {
+    const a = await account(100);
+    await jointChannel(a._id);
+    points = [point({ category: 'marketing', volume: 4, cost: 4 })];
+    await run();
+    points = [point({ category: 'marketing', volume: 2, cost: 2 })];
+    await run();
+    const today = new Date().toISOString().slice(0, 10);
+    const usage = await getUsage({ auth: { accountId: a._id.toString() } } as never, {
+      from: today,
+      to: today,
+    });
+    const wallet = await WalletModel.findOne({ accountId: a._id }).lean();
+    expect(usage.totals.whatsappMicros).toBe(2_300_000);
+    expect(wallet?.spend.whatsappMicros).toBe(2_300_000);
+    // analytics: the correction is negative WhatsApp spend
+    const refund = (await ledger(a._id)).find((e) => e.type === 'refund');
+    const rows = ledgerRows(refund as never, 'UTC', []);
+    expect(rows[0]?.counters).toMatchObject({ spend_whatsapp_charge: -2_300_000 });
+    const margin = await marginReport(today.slice(0, 7), a._id.toString());
+    expect(margin).toEqual([
+      expect.objectContaining({ category: 'marketing', messages: 0, billedMicros: 2_300_000 }),
+    ]);
   });
 
   it('crash-safe: the ledger entry and the usage row commit together (a failed row write posts nothing)', async () => {
@@ -546,6 +682,17 @@ describe('outside-platform usage → wallet (JS)', () => {
     await w.redis.del(JOINT_USAGE_LOCK_KEY);
     expect((await run()).skipped).toBeUndefined();
     expect(await w.redis.exists(JOINT_USAGE_LOCK_KEY)).toBe(0);
+  });
+
+  it('token locks: only the holder releases (an expired lock taken again stays)', async () => {
+    const mine = await takeJointLock(w.redis, 'wa:joint:test-lock', 60_000);
+    expect(mine).not.toBeNull();
+    expect(await takeJointLock(w.redis, 'wa:joint:test-lock', 60_000)).toBeNull();
+    // ours expired and another worker took it
+    await w.redis.set('wa:joint:test-lock', 'someone-else', 'PX', 60_000);
+    await releaseJointLock(w.redis, mine!);
+    expect(await w.redis.get('wa:joint:test-lock')).toBe('someone-else');
+    await w.redis.del('wa:joint:test-lock');
   });
 
   it('superadmin report: rows with account names + totals; bad ranges refused', async () => {

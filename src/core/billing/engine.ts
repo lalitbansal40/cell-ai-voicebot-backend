@@ -1151,12 +1151,33 @@ export const postWhatsAppOutsideUsage = async (input: {
   });
 };
 
-/** JS: the net a usage row's ledger entries hold (debits − credits, captured only). */
+/** JS: `ref.id` prefix of the usage job's ledger entries (charges and bill corrections). */
+export const JOINT_USAGE_REF_PREFIX = 'wa-joint:';
+
+/**
+ * JS: a usage job bill correction (a `refund` credit, ref `usage` / `wa-joint:…`) — spend
+ * reports subtract these from WhatsApp spend so they match `spend.whatsappMicros`.
+ */
+export const JOINT_REFUND_MATCH = {
+  type: 'refund',
+  direction: 'credit',
+  status: 'captured',
+  'ref.type': 'usage',
+  'ref.id': { $regex: `^${JOINT_USAGE_REF_PREFIX}` },
+} as const;
+
+export const isJointRefund = (entry: Pick<LedgerEntryDoc, 'type' | 'direction' | 'ref'>): boolean =>
+  entry.type === 'refund' &&
+  entry.direction === 'credit' &&
+  entry.ref?.type === 'usage' &&
+  entry.ref.id.startsWith(JOINT_USAGE_REF_PREFIX);
+
+/** JS: what a usage row's ledger entries hold, net (debits − credits, captured only). */
 export const ledgerNetByRef = async (
   accountId: Types.ObjectId | string,
   ref: LedgerRef,
-): Promise<number> => {
-  const rows = await LedgerEntryModel.aggregate<{ _id: string; total: number }>([
+): Promise<{ netMicros: number; metaCostMicros: number }> => {
+  const rows = await LedgerEntryModel.aggregate<{ _id: string; total: number; meta: number }>([
     {
       $match: {
         accountId: oid(accountId),
@@ -1165,10 +1186,19 @@ export const ledgerNetByRef = async (
         status: 'captured',
       },
     },
-    { $group: { _id: '$direction', total: { $sum: '$amountMicros' } } },
+    {
+      $group: {
+        _id: '$direction',
+        total: { $sum: '$amountMicros' },
+        meta: { $sum: { $ifNull: ['$breakdown.metaCostMicros', 0] } },
+      },
+    },
   ]);
-  const of = (d: string) => rows.find((r) => r._id === d)?.total ?? 0;
-  return of('debit') - of('credit');
+  const of = (d: string) => rows.find((r) => r._id === d);
+  return {
+    netMicros: (of('debit')?.total ?? 0) - (of('credit')?.total ?? 0),
+    metaCostMicros: (of('debit')?.meta ?? 0) - (of('credit')?.meta ?? 0),
+  };
 };
 
 // ──────────────────────── WhatsApp calls (Phase 12) ────────────────────────

@@ -547,8 +547,11 @@ export const WHATSAPP_JOINT_LIMITS = {
   usageEveryHoursDefault: 6,
   usageEveryHoursMin: 1,
   usageEveryHoursMax: 24,
-  /** Meta's bill is read from this many UTC days back (today included). */
-  usageLookbackDays: 2,
+  /**
+   * JS: closed UTC days billed each run (a late charge after the 72 h hold reaper still lands
+   * inside); one more day before them is used for netting only.
+   */
+  usageLookbackDays: 4,
   /** Superadmin usage report: the widest range. */
   usageReportMaxDays: 92,
   apiKeyMin: 8,

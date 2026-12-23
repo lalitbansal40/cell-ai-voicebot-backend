@@ -2,12 +2,13 @@ import { Types, type ClientSession } from 'mongoose';
 
 import { WHATSAPP_JOINT_LIMITS } from '../../config/limits';
 import {
+  JOINT_USAGE_REF_PREFIX,
   ledgerNetByRef,
   postWhatsAppOutsideUsage,
   type LedgerRef,
 } from '../../core/billing/engine';
 import { ceilToPaise, isRegularPoint, metaCostToMicros } from '../../core/billing/whatsapp';
-import { isMetaApiError, type MetaPricingPoint } from '../../core/meta';
+import { isMetaApiError } from '../../core/meta';
 import { AccountModel } from '../../db/models/account.model';
 import { MessageModel } from '../../db/models/message.model';
 import {
@@ -26,6 +27,7 @@ import { notify } from '../notifications/notifications.service';
 import { TEMPLATE_NOTIFICATIONS } from '../templates/notification-types';
 import { openSecret, type WhatsAppContext } from '../whatsapp/context';
 import { alertJointOnce } from '../whatsapp/joint-alerts';
+import { releaseJointLock, takeJointLock } from '../whatsapp/joint-locks';
 import { getJointSolutionSettings } from '../whatsapp/joint-solution-config';
 
 import { accountWhatsAppPricing, whatsAppBillingSettings } from './pricing.service';
@@ -38,7 +40,9 @@ const DAY_SECONDS = 86_400;
 export const JOINT_USAGE_GATE_KEY = 'wa:joint-usage:gate';
 /** One run at a time (SET NX PX; deleted at the end, expires if the worker dies). */
 export const JOINT_USAGE_LOCK_KEY = 'wa:joint-usage:lock';
-const RUN_LOCK_MS = 30 * MINUTE;
+/** No new WABA after this; one WABA in flight then finishes well inside the lock's TTL. */
+const RUN_BUDGET_MS = 40 * MINUTE;
+const RUN_LOCK_MS = 60 * MINUTE;
 
 const dayOf = (d: Date | number) => new Date(d).toISOString().slice(0, 10);
 const midnight = (t: number) => Math.floor(t / DAY) * DAY;
@@ -201,14 +205,12 @@ export const runJointUsage = async (
       .catch(() => 'OK');
     if (gate !== 'OK') return { ...result, skipped: 'not_due' };
   }
-  const lock = await wa.redis
-    .set(JOINT_USAGE_LOCK_KEY, String(now.getTime()), 'PX', RUN_LOCK_MS, 'NX')
-    .catch(() => 'OK');
-  if (lock !== 'OK') return { ...result, skipped: 'running' };
+  const lock = await takeJointLock(wa.redis, JOINT_USAGE_LOCK_KEY, RUN_LOCK_MS);
+  if (!lock) return { ...result, skipped: 'running' };
   try {
-    await runLocked(wa, now, result);
+    await runLocked(wa, now, result, Date.now() + RUN_BUDGET_MS);
   } finally {
-    await wa.redis.del(JOINT_USAGE_LOCK_KEY).catch(() => 0);
+    await releaseJointLock(wa.redis, lock);
   }
   getLogger().info({ ...result }, 'whatsapp joint usage: done');
   return result;
@@ -222,7 +224,12 @@ const alert = async (
   if (await alertJointOnce(wa, { link: '/admin/whatsapp', ...input })) result.alerts += 1;
 };
 
-const runLocked = async (wa: WhatsAppContext, now: Date, result: JointUsageResult) => {
+const runLocked = async (
+  wa: WhatsAppContext,
+  now: Date,
+  result: JointUsageResult,
+  deadline: number,
+) => {
   const today = midnight(now.getTime());
   // PN: managed numbers are billed by the partner; non-JS numbers by the nightly reconcile
   const joint = await WhatsAppChannelModel.find({
@@ -239,6 +246,7 @@ const runLocked = async (wa: WhatsAppContext, now: Date, result: JointUsageResul
   result.wabas = byWaba.size;
   const platform = await whatsAppBillingSettings();
   for (const [wabaId, list] of byWaba) {
+    if (Date.now() > deadline) break; // the rest on the next run
     try {
       await billWaba(wa, { wabaId, list, now, today, markupBps: platform.markupBps }, result);
     } catch (err) {
@@ -255,6 +263,66 @@ const runLocked = async (wa: WhatsAppContext, now: Date, result: JointUsageResul
   }
 };
 
+/** One of our numbers on the WABA, with when it held its number (for PHONE attribution). */
+type OurRow = Pick<
+  WhatsAppChannelDoc,
+  | '_id'
+  | 'accountId'
+  | 'phoneNumberId'
+  | 'displayPhoneNumber'
+  | 'connectedAt'
+  | 'createdAt'
+  | 'disconnectedAt'
+  | 'deletedAt'
+>;
+
+/** The row held its number on the UTC day starting at `dayStart`. */
+const heldOn = (row: OurRow, dayStart: number) => {
+  const from = new Date(row.connectedAt ?? row.createdAt).getTime();
+  const gone = (d: Date | null | undefined) => Boolean(d) && new Date(d!).getTime() < dayStart;
+  return from < dayStart + DAY && !gone(row.disconnectedAt) && !gone(row.deletedAt);
+};
+
+/**
+ * The account a point belongs to: string = an account; null = two accounts held the number
+ * that day; undefined = none of our rows held it. Only rows that held the number on the
+ * point's day count, so a number that moved to another account never takes the earlier
+ * account's days with it (and never refunds them).
+ */
+const ownerOf = (phone: string | null, dayStart: number, rows: OurRow[]) => {
+  const key = digits(phone);
+  if (!key) return undefined;
+  const owners = new Set(
+    rows
+      .filter((r) => digits(r.phoneNumberId) === key || digits(r.displayPhoneNumber) === key)
+      .filter((r) => heldOn(r, dayStart))
+      .map((r) => r.accountId.toString()),
+  );
+  if (owners.size === 0) return undefined;
+  return owners.size === 1 ? [...owners][0] : null;
+};
+
+/** Splits `total` over `weights` in proportion, whole units (largest remainder). */
+const spread = <K>(total: number, weights: Map<K, number>): Map<K, number> => {
+  const out = new Map<K, number>([...weights.keys()].map((k) => [k, 0]));
+  const sum = [...weights.values()].reduce((t, w) => t + Math.max(0, w), 0);
+  if (total <= 0 || sum <= 0) return out;
+  const parts = [...weights].map(([k, w]) => {
+    const scaled = Math.max(0, w) * total;
+    return { k, w: Math.max(0, w), whole: Math.floor(scaled / sum), rest: scaled % sum };
+  });
+  let left = total - parts.reduce((t, x) => t + x.whole, 0);
+  for (const x of [...parts].sort((a, b) => b.rest - a.rest || b.w - a.w)) {
+    if (left <= 0) break;
+    if (x.rest > 0) {
+      x.whole += 1;
+      left -= 1;
+    }
+  }
+  for (const x of parts) out.set(x.k, x.whole);
+  return out;
+};
+
 const billWaba = async (
   wa: WhatsAppContext,
   input: {
@@ -267,7 +335,10 @@ const billWaba = async (
   result: JointUsageResult,
 ) => {
   const { wabaId, list, now, today } = input;
-  const lookback = today - WHATSAPP_JOINT_LIMITS.usageLookbackDays * DAY;
+  // closed days billed (late charges after the 72 h reaper still land inside) …
+  const postStart = today - WHATSAPP_JOINT_LIMITS.usageLookbackDays * DAY;
+  // … netted with one more day before them (our send vs Meta's day across midnight)
+  const netStart = postStart - DAY;
   // a disconnected number can't read the bill, but Pinnacle's line stays on its WABA
   for (const c of list) {
     if (c.status === 'disconnected' || !c.tokenSealed) {
@@ -300,23 +371,18 @@ const billWaba = async (
     }
     accounts.set(k, a);
   }
-  // every number of ours on this WABA → its account (by phone number id and display digits)
   const ours = await WhatsAppChannelModel.find({ wabaId })
-    .select({ accountId: 1, phoneNumberId: 1, displayPhoneNumber: 1 })
-    .lean<
-      Pick<WhatsAppChannelDoc, '_id' | 'accountId' | 'phoneNumberId' | 'displayPhoneNumber'>[]
-    >();
-  const phoneOwner = new Map<string, string | null>();
-  for (const c of ours) {
-    accounts.get(c.accountId.toString())?.channelIds.push(c._id);
-    for (const key of [digits(c.phoneNumberId), digits(c.displayPhoneNumber)]) {
-      if (!key) continue;
-      const owner = c.accountId.toString();
-      const seen = phoneOwner.get(key);
-      // two accounts claim one number → nobody (alerted below like an unknown number)
-      phoneOwner.set(key, seen === undefined || seen === owner ? owner : null);
-    }
-  }
+    .select({
+      accountId: 1,
+      phoneNumberId: 1,
+      displayPhoneNumber: 1,
+      connectedAt: 1,
+      createdAt: 1,
+      disconnectedAt: 1,
+      deletedAt: 1,
+    })
+    .lean<OurRow[]>();
+  for (const c of ours) accounts.get(c.accountId.toString())?.channelIds.push(c._id);
 
   const billFroms = [...accounts.values()]
     .map((a) => a.billFrom)
@@ -326,7 +392,7 @@ const billWaba = async (
     const relayed = Math.min(
       ...list.map((c) => new Date(c.creditLine.relayedAt ?? input.now).getTime()),
     );
-    const start = Math.max(lookback, midnight(relayed));
+    const start = Math.max(postStart, midnight(relayed));
     if (start >= now.getTime()) return;
     const points = await wa.meta.getPricingAnalytics(token, wabaId, {
       start: new Date(start),
@@ -345,8 +411,8 @@ const billWaba = async (
     }
     return;
   }
-  const start = Math.max(lookback, Math.min(...billFroms));
-  if (start >= today) return; // only closed UTC days are billed
+  const start = Math.max(netStart, Math.min(...billFroms));
+  if (Math.max(start, postStart) >= today) return; // only closed UTC days are billed
 
   // meta-only: joint numbers are Meta-direct (managed numbers are filtered out above)
   const currency = reader.wabaCurrency ?? (await wa.meta.getWaba(token, wabaId)).currency;
@@ -379,11 +445,12 @@ const billWaba = async (
       badCosts += 1;
       continue;
     }
-    const owner = attributeOf(p, phoneOwner);
-    const account = owner ? accounts.get(owner) : owner === undefined ? single : undefined;
+    const owner = ownerOf(p.phone, t, ours);
+    const account =
+      typeof owner === 'string' ? accounts.get(owner) : owner === undefined ? single : undefined;
     if (!account) {
-      // a number none of our joint accounts holds (or two claim): never guessed
-      if (owner === undefined || owner === null)
+      // a number none of our joint accounts holds (or two held that day): never guessed
+      if (typeof owner !== 'string')
         unattributed.set(dayOf(t), (unattributed.get(dayOf(t)) ?? 0) + p.volume);
       continue;
     }
@@ -409,32 +476,52 @@ const billWaba = async (
       key: `usage-unattributed:${wabaId}:${day}`,
       ttlSeconds: 7 * DAY_SECONDS,
       title: 'Meta billed a number no account can be charged for',
-      body: `WABA ${wabaId}, ${day}: ${String(volume)} paid WhatsApp messages came from a number that several (or none of the) accounts on this WABA hold — nothing was charged for them.`,
+      body: `WABA ${wabaId}, ${day}: ${String(volume)} paid WhatsApp messages came from a number that several (or none of the) accounts on this WABA held that day — that day was not charged or corrected for any account.`,
     });
   }
+  // a day with volume nobody can be charged for is left as it is (no charge, no refund)
+  const skip = new Set(unattributed.keys());
   for (const account of accounts.values()) {
     if (account.billFrom === null) continue;
-    await billAccount(account, { wabaId, now, today, start, markupBps: input.markupBps }, result);
+    await billAccount(
+      account,
+      {
+        wabaId,
+        now,
+        today,
+        netFrom: Math.max(start, account.billFrom),
+        postFrom: Math.max(postStart, account.billFrom),
+        skip,
+        markupBps: input.markupBps,
+      },
+      result,
+    );
   }
-};
-
-/** The account a point belongs to: string = an account; null = ambiguous; undefined = unknown. */
-const attributeOf = (p: MetaPricingPoint, owners: Map<string, string | null>) => {
-  const phone = digits(p.phone);
-  if (!phone) return undefined;
-  return owners.get(phone);
 };
 
 const billAccount = async (
   account: JointAccount,
-  input: { wabaId: string; now: Date; today: number; start: number; markupBps: number },
+  input: {
+    wabaId: string;
+    now: Date;
+    today: number;
+    /** First day netted (may be one day before `postFrom`). */
+    netFrom: number;
+    /** First day whose rows are settled. */
+    postFrom: number;
+    skip: Set<string>;
+    markupBps: number;
+  },
   result: JointUsageResult,
 ) => {
-  const from = Math.max(input.start, account.billFrom ?? input.today);
-  if (from >= input.today) return;
+  if (input.postFrom >= input.today) return;
   const days: string[] = [];
-  for (let t = from; t < input.today; t += DAY) days.push(dayOf(t));
-  // our messages by SEND time (Meta's day), held counts as covered (charged at capture)
+  for (let t = input.netFrom; t < input.today; t += DAY) {
+    if (!input.skip.has(dayOf(t))) days.push(dayOf(t));
+  }
+  const posted = new Set(days.filter((d) => Date.parse(`${d}T00:00:00Z`) >= input.postFrom));
+  // our messages by SEND time (Meta accepted it: `sentAt`; older rows: `at`); held counts as
+  // covered (charged at capture), late-charged ones count on their send day
   const sent = await MessageModel.aggregate<{
     _id: { day: string; category: string | null };
     volume: number;
@@ -444,21 +531,21 @@ const billAccount = async (
         accountId: account.accountId,
         channelId: { $in: account.channelIds },
         direction: 'out',
-        at: { $gte: new Date(from), $lt: new Date(input.today) },
+        // created up to 3 days before it was sent (a queue, a schedule)
+        at: { $gte: new Date(input.netFrom - 3 * DAY), $lt: new Date(input.today) },
         'billing.status': { $in: ['held', 'captured', 'late_charged'] },
         'billing.billable': { $ne: false },
         'billing.pricingType': { $not: /^free/i },
       },
     },
     {
-      $group: {
-        _id: {
-          day: { $dateToString: { format: '%Y-%m-%d', date: '$at' } },
-          category: { $ifNull: ['$billing.metaCategory', '$billing.category'] },
-        },
-        volume: { $sum: 1 },
+      $project: {
+        day: { $dateToString: { format: '%Y-%m-%d', date: { $ifNull: ['$sentAt', '$at'] } } },
+        category: { $ifNull: ['$billing.metaCategory', '$billing.category'] },
       },
     },
+    { $match: { day: { $in: days } } },
+    { $group: { _id: { day: '$day', category: '$category' }, volume: { $sum: 1 } } },
   ]);
   const ourByDay = new Map<string, CategoryCount>();
   for (const o of sent) {
@@ -468,10 +555,31 @@ const billAccount = async (
     m.set(category, (m.get(category) ?? 0) + o.volume);
     ourByDay.set(o._id.day, m);
   }
+  // net over the whole window: our surplus on one day cancels Meta's excess on its neighbour
+  const metaWin: CategoryCount = new Map();
+  const ourWin: CategoryCount = new Map();
+  for (const day of days) {
+    for (const [c, cell] of account.meta.get(day) ?? new Map<BillingDailyCategory, MetaCell>())
+      metaWin.set(c, (metaWin.get(c) ?? 0) + cell.volume);
+    for (const [c, v] of ourByDay.get(day) ?? new Map<BillingDailyCategory, number>())
+      ourWin.set(c, (ourWin.get(c) ?? 0) + v);
+  }
+  const outsideWin = outsideVolumes(metaWin, ourWin);
+  // … then put each category's outside volume on the days where Meta's count beat ours
+  const outsideOn = new Map<string, number>();
+  for (const [category, total] of outsideWin) {
+    const weights = new Map(
+      days.map((d) => [
+        d,
+        (account.meta.get(d)?.get(category)?.volume ?? 0) - (ourByDay.get(d)?.get(category) ?? 0),
+      ]),
+    );
+    for (const [d, v] of spread(total, weights)) outsideOn.set(`${d}|${category}`, v);
+  }
   const existing = await WhatsAppJointUsageModel.find({
     accountId: account.accountId,
     wabaId: input.wabaId,
-    day: { $in: days },
+    day: { $in: [...posted] },
   })
     .select({ day: 1, category: 1 })
     .lean<{ day: string; category: BillingDailyCategory }[]>();
@@ -479,10 +587,9 @@ const billAccount = async (
   const markupBps = override?.markupBps ?? input.markupBps;
   const charged = { micros: 0, days: [] as string[], balance: 0 };
   for (const day of days) {
+    if (!posted.has(day)) continue; // netting context only
     const cells = account.meta.get(day) ?? new Map<BillingDailyCategory, MetaCell>();
-    const metaVol: CategoryCount = new Map([...cells].map(([c, v]) => [c, v.volume]));
     const ourVol = ourByDay.get(day) ?? new Map<BillingDailyCategory, number>();
-    const outside = outsideVolumes(metaVol, ourVol);
     const cats = new Set<BillingDailyCategory>([
       ...cells.keys(),
       ...ourVol.keys(),
@@ -490,7 +597,7 @@ const billAccount = async (
     ]);
     for (const category of cats) {
       const cell = cells.get(category) ?? { volume: 0, micros: 0 };
-      const outsideVolume = outside.get(category) ?? 0;
+      const outsideVolume = outsideOn.get(`${day}|${category}`) ?? 0;
       const price = outsidePrice({
         outsideVolume,
         metaVolume: cell.volume,
@@ -498,7 +605,7 @@ const billAccount = async (
         markupBps,
         fixedPriceMicros: override?.fixedPrices?.[FIXED_KEY[category]] ?? null,
       });
-      const posted = await settleRow(
+      const res = await settleRow(
         {
           accountId: account.accountId,
           wabaId: input.wabaId,
@@ -518,10 +625,10 @@ const billAccount = async (
         result,
       );
       result.rows += 1;
-      if (posted && posted.amount > 0) {
-        charged.micros += posted.amount;
+      if (res && res.amount > 0) {
+        charged.micros += res.amount;
         charged.days.push(day);
-        charged.balance = posted.balance;
+        charged.balance = res.balance;
       }
     }
   }
@@ -533,8 +640,10 @@ const billAccount = async (
 /**
  * Brings one usage row's ledger to its target: recovered = the ledger entries of the row
  * (by ref); delta > 0 → a charge, < 0 → a correction credit (never more than recovered).
- * The row is written in the same transaction, conditional on the `seq` read here, with a
- * key per (row, seq) — a crash, a rerun or a second worker can't post twice.
+ * The Meta-cost / markup split keeps the row's ledger at the target's split (a correction
+ * gives back the Meta cost it charged, not the whole refund as Meta cost). The row is
+ * written in the same transaction, conditional on the `seq` read here, with a key per
+ * (row, seq) — a crash, a rerun or a second worker can't post twice.
  */
 const settleRow = async (
   input: {
@@ -563,10 +672,11 @@ const settleRow = async (
   };
   const ref: LedgerRef = {
     type: 'usage',
-    id: `wa-joint:${input.wabaId}:${input.day}:${input.category}`,
+    id: `${JOINT_USAGE_REF_PREFIX}${input.wabaId}:${input.day}:${input.category}`,
   };
   const row = await WhatsAppJointUsageModel.findOne(filter).lean();
-  const recovered = await ledgerNetByRef(input.accountId, ref);
+  const ledger = await ledgerNetByRef(input.accountId, ref);
+  const recovered = ledger.netMicros;
   const seq = row?.seq ?? 0;
   const target = input.fields.targetMicros;
   // target ≥ 0, so a correction never gives back more than the row recovered
@@ -596,8 +706,11 @@ const settleRow = async (
     }
   };
   const amount = Math.abs(delta);
+  const clamp = (v: number) => Math.min(amount, Math.max(0, v));
   const metaShare =
-    target > 0 ? Math.min(amount, Math.round((amount * input.metaPartMicros) / target)) : amount;
+    delta > 0
+      ? clamp(input.metaPartMicros - ledger.metaCostMicros)
+      : clamp(ledger.metaCostMicros - input.metaPartMicros);
   const res = await postWhatsAppOutsideUsage({
     accountId: input.accountId,
     amountMicros: delta,

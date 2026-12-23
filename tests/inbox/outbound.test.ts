@@ -448,6 +448,18 @@ describe('outbound — rules', () => {
     await send({ type: 'text', text: 'Back' });
     expect((await ConversationModel.findById(conv._id).lean())?.status).toBe('open');
   });
+
+  it('records when Meta accepted the message (sentAt, JS usage counts it on that day)', async () => {
+    const r = await send({ type: 'text', text: 'Sent time' });
+    const message = await MessageModel.findById(r.message._id).lean<MessageDoc>();
+    expect(message?.status).toBe('queued');
+    expect(message?.sentAt ?? null).toBeNull();
+    const before = Date.now();
+    await runSends();
+    const after = await reload(message!);
+    expect(after?.status).toBe('accepted');
+    expect(after?.sentAt?.getTime()).toBeGreaterThanOrEqual(before);
+  });
 });
 
 describe('send job — errors, retries, order, restarts', () => {

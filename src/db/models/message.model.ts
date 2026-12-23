@@ -339,6 +339,8 @@ export interface MessageDoc {
   template: MessageTemplateRef | null;
   billing: MessageBilling | null;
   metaTimestamp: Date | null;
+  /** When Meta accepted our outgoing message (JS usage counts it on this UTC day). */
+  sentAt?: Date | null;
   /** Chat order, paging and retention: Meta's time for inbound / echoes / history, send time otherwise. */
   at: Date;
   createdAt: Date;
@@ -640,6 +642,7 @@ const schema = new Schema<MessageDoc>({
     default: null,
   },
   metaTimestamp: { type: Date, default: null },
+  sentAt: { type: Date, default: null },
   at: { type: Date, required: true },
 });
 schema.plugin(tenantPlugin);
