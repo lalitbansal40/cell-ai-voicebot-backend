@@ -7,6 +7,7 @@
 import type { Types } from 'mongoose';
 
 import { DURATION_BUCKETS_SEC, RESPONSE_BUCKETS_SEC } from '../../config/limits';
+import { isJointRefund } from '../../core/billing/engine';
 import type { AnalyticsRow } from '../../db/models/analytics-mark.model';
 import { LIVE_CALL_STATUSES, type CallDoc } from '../../db/models/call.model';
 import type { LedgerEntryDoc, LedgerType } from '../../db/models/ledger-entry.model';
@@ -272,6 +273,19 @@ export const ledgerRows = (
   timeZone: string,
   refDims: Dim[],
 ): AnalyticsRow[] => {
+  // JS: a Meta bill correction (usage job refund) gives WhatsApp spend back
+  if (entry.status === 'captured' && isJointRefund(entry)) {
+    return rowsFor(
+      ymdInZone(entry.createdAt, timeZone),
+      'money',
+      false,
+      [{ kind: 'all', refId: null }, ...refDims.filter((d) => d.kind !== 'all')],
+      {
+        [M.spendTotal]: -entry.amountMicros,
+        [`${P.spend}whatsapp_charge`]: -entry.amountMicros,
+      },
+    );
+  }
   if (
     entry.status !== 'captured' ||
     entry.direction !== 'debit' ||

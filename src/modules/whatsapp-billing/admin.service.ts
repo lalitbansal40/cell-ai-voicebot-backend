@@ -1,6 +1,7 @@
 import type { Request } from 'express';
 import { Types } from 'mongoose';
 
+import { JOINT_USAGE_REF_PREFIX } from '../../core/billing/engine';
 import { diffRateCards, parseMetaRateCsv } from '../../core/billing/whatsapp';
 import { diffCallingCards, parseCallingRateCsv } from '../../core/billing/whatsapp-calls';
 import {
@@ -460,6 +461,52 @@ export const marginReport = async (month: string, accountId?: string): Promise<M
   const metaCost = new Map(
     analytics.map((a) => [`${a._id.accountId.toString()}|${a._id.category}`, a.cost]),
   );
+  // JS: what the usage job charged for messages sent outside NotifyNow, net of its bill
+  // corrections (Meta's cost of those messages is already in the analytics cost)
+  const joint = await LedgerEntryModel.aggregate<{
+    _id: { accountId: Types.ObjectId; category: string | null };
+    net: number;
+  }>([
+    {
+      $match: {
+        'ref.type': 'usage',
+        'ref.id': { $regex: `^${JOINT_USAGE_REF_PREFIX}` },
+        status: 'captured',
+        createdAt: { $gte: start, $lt: end },
+        ...(match.accountId ? { accountId: match.accountId } : {}),
+      },
+    },
+    {
+      $group: {
+        _id: { accountId: '$accountId', category: '$breakdown.waCategory' },
+        net: {
+          $sum: {
+            $cond: [
+              { $eq: ['$direction', 'debit'] },
+              '$amountMicros',
+              { $multiply: ['$amountMicros', -1] },
+            ],
+          },
+        },
+      },
+    },
+  ]);
+  const jointNet = new Map<string, number>();
+  for (const j of joint) {
+    const key = `${j._id.accountId.toString()}|${j._id.category ?? 'marketing'}`;
+    jointNet.set(key, (jointNet.get(key) ?? 0) + j.net);
+  }
+  for (const key of jointNet.keys()) {
+    if (ours.some((o) => `${o._id.accountId.toString()}|${o._id.category}` === key)) continue;
+    const [account = '', category = 'marketing'] = key.split('|');
+    ours.push({
+      _id: { accountId: new Types.ObjectId(account), category },
+      messages: 0,
+      billed: 0,
+      listCost: 0,
+      mismatches: 0,
+    });
+  }
   const names = new Map(
     (
       await AccountModel.find({ _id: { $in: ours.map((o) => o._id.accountId) } })
@@ -472,18 +519,19 @@ export const marginReport = async (month: string, accountId?: string): Promise<M
       const key = `${o._id.accountId.toString()}|${o._id.category}`;
       const fromAnalytics = metaCost.get(key);
       const cost = fromAnalytics ?? o.listCost;
-      const margin = o.billed - cost;
+      const billed = o.billed + (jointNet.get(key) ?? 0);
+      const margin = billed - cost;
       return {
         accountId: o._id.accountId.toString(),
         accountName: names.get(o._id.accountId.toString()) ?? '',
         kind: 'message' as const,
         category: o._id.category,
         messages: o.messages,
-        billedMicros: o.billed,
+        billedMicros: billed,
         metaCostMicros: cost,
         metaCostSource: fromAnalytics === undefined ? ('list' as const) : ('analytics' as const),
         marginMicros: margin,
-        marginBps: o.billed > 0 ? Math.round((margin * 10_000) / o.billed) : null,
+        marginBps: billed > 0 ? Math.round((margin * 10_000) / billed) : null,
         mismatches: o.mismatches,
       };
     })

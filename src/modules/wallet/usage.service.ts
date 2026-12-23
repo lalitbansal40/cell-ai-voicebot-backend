@@ -2,6 +2,7 @@ import type { Request } from 'express';
 import type { z } from 'zod';
 
 import { BILLING_LIMITS } from '../../config/limits';
+import { JOINT_REFUND_MATCH } from '../../core/billing/engine';
 import { LedgerEntryModel } from '../../db/models/ledger-entry.model';
 import { tenantFilter } from '../../shared/auth/tenant';
 import { ValidationError } from '../../shared/errors/app-error';
@@ -51,15 +52,27 @@ export const getUsage = async (req: Request, query: z.infer<typeof UsageQuery>) 
     {
       $match: {
         accountId,
-        status: 'captured',
-        direction: 'debit',
-        type: {
-          $in: ['call_charge', 'ai_charge', 'tts_charge', 'recording_charge', 'whatsapp_charge'],
-        },
         createdAt: {
           $gte: startOfDayInZone(from, tz),
           $lt: startOfDayInZone(addDays(to, 1), tz),
         },
+        $or: [
+          {
+            status: 'captured',
+            direction: 'debit',
+            type: {
+              $in: [
+                'call_charge',
+                'ai_charge',
+                'tts_charge',
+                'recording_charge',
+                'whatsapp_charge',
+              ],
+            },
+          },
+          // JS: a Meta bill correction gives WhatsApp spend back (as `spend.whatsappMicros`)
+          JOINT_REFUND_MATCH,
+        ],
       },
     },
     {
@@ -97,7 +110,15 @@ export const getUsage = async (req: Request, query: z.infer<typeof UsageQuery>) 
           ],
         },
         other: { $cond: [{ $eq: ['$type', 'recording_charge'] }, '$amountMicros', 0] },
-        whatsapp: { $cond: [{ $eq: ['$type', 'whatsapp_charge'] }, '$amountMicros', 0] },
+        whatsapp: {
+          $switch: {
+            branches: [
+              { case: { $eq: ['$type', 'whatsapp_charge'] }, then: '$amountMicros' },
+              { case: { $eq: ['$type', 'refund'] }, then: { $multiply: ['$amountMicros', -1] } },
+            ],
+            default: 0,
+          },
+        },
       },
     },
     {

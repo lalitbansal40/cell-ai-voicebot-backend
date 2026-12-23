@@ -4,7 +4,7 @@ import type { Request } from 'express';
 import { Types } from 'mongoose';
 
 import { getEnv } from '../../config/env';
-import { transferCredit } from '../../core/billing/engine';
+import { JOINT_REFUND_MATCH, transferCredit } from '../../core/billing/engine';
 import { availableMicros } from '../../core/billing/events';
 import { getAppRedis } from '../../core/queues/redis';
 import { notifyAccount, notifyUser } from '../../core/realtime/notify';
@@ -140,12 +140,25 @@ const customerRows = async (customers: AccountDoc[]): Promise<CustomerRow[]> => 
       {
         $match: {
           accountId: { $in: ids },
-          type: { $in: [...SPEND_TYPES] },
-          status: 'captured',
           createdAt: { $gte: since },
+          // JS: Meta bill corrections give WhatsApp spend back
+          $or: [{ type: { $in: [...SPEND_TYPES] }, status: 'captured' }, JOINT_REFUND_MATCH],
         },
       },
-      { $group: { _id: '$accountId', micros: { $sum: '$amountMicros' } } },
+      {
+        $group: {
+          _id: '$accountId',
+          micros: {
+            $sum: {
+              $cond: [
+                { $eq: ['$type', 'refund'] },
+                { $multiply: ['$amountMicros', -1] },
+                '$amountMicros',
+              ],
+            },
+          },
+        },
+      },
     ]),
     UserModel.find({ _id: { $in: customers.flatMap((c) => (c.ownerId ? [c.ownerId] : [])) } })
       .select({ name: 1, email: 1 })
@@ -597,9 +610,8 @@ export const summary = async (req: Request) => {
       {
         $match: {
           accountId: { $in: ids },
-          type: { $in: [...SPEND_TYPES] },
-          status: 'captured',
           createdAt: { $gte: since },
+          $or: [{ type: { $in: [...SPEND_TYPES] }, status: 'captured' }, JOINT_REFUND_MATCH],
         },
       },
       { $group: { _id: '$type', micros: { $sum: '$amountMicros' } } },
@@ -627,9 +639,10 @@ export const summary = async (req: Request) => {
     creditGivenThisMonthMicros: given[0]?.micros ?? 0,
     customersSpend30d: {
       calls: sum('call_charge', 'recording_charge', 'whatsapp_call_charge'),
-      whatsapp: sum('whatsapp_charge'),
+      // JS: Meta bill corrections (refunds of usage-job charges) lower WhatsApp spend
+      whatsapp: sum('whatsapp_charge') - sum('refund'),
       ai: sum('ai_charge', 'tts_charge'),
-      totalMicros: sum(...SPEND_TYPES),
+      totalMicros: sum(...SPEND_TYPES) - sum('refund'),
     },
     lowBalanceCustomers: low,
   };
