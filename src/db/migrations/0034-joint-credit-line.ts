@@ -11,10 +11,11 @@ const JS_DEFAULTS = {
 
 /**
  * JS: Pinnacle Joint Solution credit line. Numbers onboarded before never move to the joint
- * path: every existing platform-paid Meta-direct row (attached or not) is stamped
- * `creditLine.via: 'platform_meta'` (the BSP attach / admin confirm stays theirs); every
- * other row gets `via: null`. Only rows created afterwards (`via` null, platform-paid) may
- * take Pinnacle's line. Adds the share-job index and the `whatsappJointUsage` collection.
+ * path: every existing non-Pinnacle row — platform- or customer-paid, attached or not — is
+ * stamped `creditLine.via: 'platform_meta'` (the BSP attach / admin confirm stays theirs,
+ * even after a later payer switch). Managed (Pinnacle) rows get `via: null` (they never
+ * reach the billing step's joint path). Only rows created afterwards (`via` null) may take
+ * Pinnacle's line. Adds the share-job index and the `whatsappJointUsage` collection.
  * Additive and idempotent.
  */
 export const jointCreditLineMigration: Migration = {
@@ -23,7 +24,7 @@ export const jointCreditLineMigration: Migration = {
     const channels = db.collection('whatsappChannels');
     const fresh = { creditLine: { $type: 'object' }, 'creditLine.via': { $exists: false } };
     await channels.updateMany(
-      { ...fresh, metaPayer: 'platform', provider: { $ne: 'pinnacle' } },
+      { ...fresh, provider: { $ne: 'pinnacle' } },
       { $set: { 'creditLine.via': 'platform_meta', ...JS_DEFAULTS } },
     );
     await channels.updateMany(fresh, { $set: { 'creditLine.via': null, ...JS_DEFAULTS } });

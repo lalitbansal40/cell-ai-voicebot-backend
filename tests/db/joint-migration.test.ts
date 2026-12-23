@@ -12,7 +12,7 @@ const db = () => {
 };
 
 describe('0034-joint-credit-line', () => {
-  it('stamps existing platform-paid Meta rows platform_meta (others null), idempotent, reversible', async () => {
+  it('stamps every existing non-Pinnacle row platform_meta (customer-pays too; managed null), idempotent, reversible', async () => {
     const migration = MIGRATIONS.find((item) => item.name === '0034-joint-credit-line');
     if (!migration) throw new Error('0034 migration missing');
     expect(MIGRATIONS.at(-1)).toBe(migration);
@@ -67,7 +67,8 @@ describe('0034-joint-credit-line', () => {
     expect(viaOf(attached)).toBe('platform_meta');
     expect(viaOf(failedBsp)).toBe('platform_meta');
     expect(viaOf(managed)).toBeNull();
-    expect(viaOf(customer)).toBeNull();
+    // a later switch to platform-pays must never send it down the joint path
+    expect(viaOf(customer)).toBe('platform_meta');
     expect(rows.find((r) => r._id.equals(attached))?.creditLine).toMatchObject({
       status: 'attached',
       allocationConfigId: 'a1',
