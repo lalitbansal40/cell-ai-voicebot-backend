@@ -191,7 +191,11 @@ beforeEach(async () => {
   await WhatsAppJointUsageModel.deleteMany({});
   await WhatsAppChannelModel.deleteMany({});
   await NotificationModel.deleteMany({ type: 'whatsapp.joint_credit_line_failed' });
-  const keys = await w.redis.keys('wa:joint*');
+  // only this file's keys: joint-credit-line.test.ts runs in parallel on the same Redis
+  const keys = [
+    ...(await w.redis.keys('wa:joint-usage:*')),
+    ...(await w.redis.keys('wa:joint:alert:usage-*')),
+  ];
   if (keys.length) await w.redis.del(...keys);
 });
 afterEach(() => {

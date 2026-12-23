@@ -63,7 +63,13 @@ beforeAll(async () => {
 beforeEach(async () => {
   fakeConsole.reset();
   await w.redis.del(JOINT_KEY_ALERT);
-  const alerts = await w.redis.keys('wa:joint*');
+  // only this file's keys: joint-usage.test.ts runs in parallel on the same Redis
+  const alerts = [
+    ...(await w.redis.keys('wa:joint-share:*')),
+    ...(await w.redis.keys('wa:joint:alert:*')).filter(
+      (k) => !k.startsWith('wa:joint:alert:usage-'),
+    ),
+  ];
   if (alerts.length) await w.redis.del(...alerts);
   await NotificationModel.deleteMany({ type: 'whatsapp.joint_credit_line_failed' });
   await PlatformSettingsModel.deleteOne({ key: 'whatsappJointSolution' });
