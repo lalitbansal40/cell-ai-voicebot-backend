@@ -1161,3 +1161,11 @@ WhatsApp message campaigns now store optional durable header media metadata, rec
 - `accounts.voiceApi`: `{ enabled, ivrIds, ivrEstimateSec }` (superadmin only). `flowAudio.providerFiles.cell24x7`: `{ audioFileId, uploadedAt }` (hidden from the API).
 - Rate card `voiceApiPulseMicros` (per started 15 s per number; 0 = not priced). Ledger type `voice_broadcast_charge`, usage kind `voice_broadcast`, breakdown `vaNumbers`, `vaPulses`; engine `holdForVoiceApi` (key `vapi-hold-<campaignId>-<no>`) → `captureVoiceApi` (`vapi-capture-…`) / `releaseVoiceApi`; spend counts as calls.
 - Migration `0025-voice-api` (defaults + index; down drops the index).
+
+## Pinnacle Joint Solution credit line (JS)
+
+- `whatsappChannels.creditLine` adds `via` (`platform_meta` | `pinnacle_joint` | null — null on every row from before), `relayedAt`, `sharedAt`, `suspendedAt`, `suspendedBy`, `suspendReason` (≤ 200), `attempts` (share attempts); statuses add `pending_share` and `suspended`. Partial index `creditLine.joint` `{ creditLine.status: 1, creditLine.relayedAt: 1 }` where `via = pinnacle_joint`.
+- `platformSettings` key `whatsappJointSolution`: `{ enabled (false), consoleApiKeySealed (sealed, null), currency (INR), shareDelayMinutes (4, 3–30), usageEveryHours (6, 1–24) }`. The key is in `sealed-registry.ts`; the API shows its last 4 characters only.
+- `whatsappJointUsage` (platform reporting rows, carry `accountId`): `{ accountId, wabaId, day (YYYY-MM-DD UTC), category, metaVolume, metaCostMicros, capturedMicros, recoveredMicros, chargedPriceMicros, lastFetchedAt }`, unique `{ accountId, wabaId, day, category }`, index `{ day: -1 }`. Wallet charges: ledger `whatsapp_charge`, ref `usage` / `wa-joint:<waba>:<day>:<category>`, key `wa-joint-usage:<account>:<waba>:<day>:<category>:<newRecoveredMicros>` (never refunded).
+- Jobs: `whatsapp.joint_share` (queue `whatsapp`, every 2 min) and `billing.whatsapp_joint_usage` (queue `billing`, hourly; works every `usageEveryHours`). Bell `whatsapp.joint_credit_line_failed` (superadmins).
+- Migration `0034-joint-credit-line` (defaults + indexes; down unsets them and drops the collection).

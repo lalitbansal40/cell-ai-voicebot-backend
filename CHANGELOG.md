@@ -6,6 +6,13 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ### Added
 
+- **Pinnacle Joint Solution credit line for new Meta-direct numbers** — 2026-12-23
+  - Superadmin → WhatsApp: turn it on, store Pinnacle's console API key (sealed; only the last 4 characters are ever shown), the share currency, the share delay (default 4 minutes) and how often Meta's bill is fetched (default every 6 hours). `GET` / `PUT /admin/whatsapp/joint-solution`. No env variable.
+  - A new Meta-direct number where the platform pays Meta, connected while it is on, is relayed to Pinnacle (`client-embedded-detail-receiver`) at the billing step and waits (`credit_line_pending`, "This takes about 5 minutes"). A job (`whatsapp.joint_share`, every 2 minutes) shares Pinnacle's credit line (`join-solutions-share-creditline-api`) after the delay, then setup continues (registration) and the number connects. 5 failed attempts → failed + a superadmin bell; a rejected console key stops the job and rings once.
+  - Per number (superadmin): Share now, Pause billing (sends and business-initiated calls refused with `WA_CREDIT_LINE_INACTIVE`; Pinnacle has no revoke API, so the line stays at Meta), Resume billing.
+  - Meta's bill (`pricing_analytics`, today − 2 to now) for those WABAs is compared with the Meta cost our captured messages already covered; anything uncovered (messages sent outside NotifyNow) is charged to the wallet at the account's price (markup or fixed price), only the increase since the last fetch, never refunded (`billing.whatsapp_joint_usage`). Report: `GET /admin/whatsapp/joint-usage`.
+  - Numbers already onboarded keep working exactly as before: managed (Pinnacle) numbers, numbers with the platform credit line attached or admin-confirmed, customer-pays numbers, and everything while the setting is off. Migration `0034-joint-credit-line` only adds defaults.
+
 - **Superadmin: delete or edit any WhatsApp number** — 2026-12-08
   - `DELETE /admin/whatsapp/channels/{id}`: any status. An active number is disconnected first (same as Disconnect: never deregistered at Meta, no owner email), then it leaves every list (the account's and the superadmin's). The record stays (`deletedAt`) so chats, calls, campaigns and reports keep their history; connecting the same number again brings it back. Audit `whatsapp.channel_deleted` on the account and the platform account.
   - `PATCH /admin/whatsapp/channels/{id} { label }` (the name in this app) and `GET` / `PATCH /admin/whatsapp/channels/{id}/profile` (business profile: about, description, address, email, websites, category — Meta / Pinnacle). Never while impersonating.
