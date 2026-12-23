@@ -429,6 +429,23 @@ export const ERROR_CODES = {
     message: "The partner didn't accept our webhook for this number.",
   },
   PINNACLE_WEBHOOK_FORBIDDEN: { status: 403, message: 'Invalid partner webhook secret.' },
+  // JS: Pinnacle Joint Solution credit line of new Meta-direct numbers
+  WA_CREDIT_LINE_INACTIVE: {
+    status: 409,
+    message: 'WhatsApp billing for this number is not active.',
+  },
+  JOINT_SOLUTION_NOT_CONFIGURED: {
+    status: 409,
+    message: "The Joint Solution credit line isn't set up — add the Pinnacle console API key.",
+  },
+  JOINT_SOLUTION_KEY_INVALID: {
+    status: 422,
+    message: 'Pinnacle rejected the console API key.',
+  },
+  JOINT_SOLUTION_PARTNER_ERROR: {
+    status: 502,
+    message: 'Pinnacle refused the credit line request.',
+  },
 } as const satisfies Record<string, { status: number; message: string }>;
 
 export type ErrorCode = keyof typeof ERROR_CODES;

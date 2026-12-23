@@ -65,7 +65,18 @@ export const CREDIT_LINE_STATUSES = [
   'failed',
   'partner_pending',
   'partner_active',
+  // JS: Pinnacle Joint Solution credit line — relayed, waiting for the share job / paused by support
+  'pending_share',
+  'suspended',
 ] as const;
+export type CreditLineStatus = (typeof CREDIT_LINE_STATUSES)[number];
+/**
+ * JS: where a Meta-direct number's credit line comes from — our BSP credit line
+ * (`platform_meta`) or Pinnacle's Joint Solution console (`pinnacle_joint`). `null` on every
+ * row from before (they keep working exactly as before).
+ */
+export const CREDIT_LINE_VIAS = ['platform_meta', 'pinnacle_joint'] as const;
+export type CreditLineVia = (typeof CREDIT_LINE_VIAS)[number];
 export const SUBSCRIPTION_STATUSES = ['subscribed', 'failed'] as const;
 
 /** The connect steps (`statusReason.step`; retry-setup resumes from it). */
@@ -394,6 +405,17 @@ export interface WhatsAppChannelDoc {
     /** Superadmin attestation after checking the exact WABA in Meta Business Settings. */
     adminConfirmedAt?: Date | null;
     adminConfirmedBy?: Types.ObjectId | null;
+    /** JS (migration 0034): missing / null on rows from before the Joint Solution. */
+    via?: CreditLineVia | null;
+    /** JS: Pinnacle got the number's ids (console step 2). */
+    relayedAt?: Date | null;
+    /** JS: Pinnacle shared its credit line with the WABA (console step 3). */
+    sharedAt?: Date | null;
+    suspendedAt?: Date | null;
+    suspendedBy?: Types.ObjectId | null;
+    suspendReason?: string | null;
+    /** JS: share attempts so far (the job gives up after `WHATSAPP_JOINT_LIMITS.shareAttemptsMax`). */
+    attempts?: number;
   };
   /** Customer pays Meta: a payment method is on the WhatsApp account (null = unknown / n.a.). */
   paymentMethodOk: boolean | null;
@@ -611,6 +633,13 @@ const schema = new Schema<WhatsAppChannelDoc>({
     at: { type: Date, default: null },
     adminConfirmedAt: { type: Date, default: null },
     adminConfirmedBy: { type: Schema.Types.ObjectId, default: null },
+    via: { type: String, enum: [...CREDIT_LINE_VIAS, null], default: null },
+    relayedAt: { type: Date, default: null },
+    sharedAt: { type: Date, default: null },
+    suspendedAt: { type: Date, default: null },
+    suspendedBy: { type: Schema.Types.ObjectId, default: null },
+    suspendReason: { type: String, default: null, maxlength: 200 },
+    attempts: { type: Number, default: 0, min: 0 },
   },
   paymentMethodOk: { type: Boolean, default: null },
   coexistence: {
@@ -772,6 +801,14 @@ schema.index(
 schema.index({ metaUserId: 1 });
 schema.index({ provider: 1, status: 1 });
 schema.index({ 'metaCalling.status': 1 }, { sparse: true });
+// JS: the share job and the usage job find Joint Solution numbers (migration 0034)
+schema.index(
+  { 'creditLine.status': 1, 'creditLine.relayedAt': 1 },
+  {
+    name: 'creditLine.joint',
+    partialFilterExpression: { 'creditLine.via': 'pinnacle_joint' },
+  },
+);
 
 /** A WhatsApp Business number connected to an account (PHASE_9_PLAN §1e). */
 export const WhatsAppChannelModel: Model<WhatsAppChannelDoc> =

@@ -158,6 +158,10 @@ From Phase 1 the single source of truth is `src/shared/errors/error-codes.ts`; t
 | `PINNACLE_NUMBER_NOT_ON_KEY`                | 422  | Add managed number: the API key doesn't list that phone number id + WABA id                                                                                                                                           | PN    |
 | `PINNACLE_WEBHOOK_NOT_SET`                  | 502  | Add managed number / reset webhook: `setwebhook` failed or `getwebhook` didn't echo our URL (nothing saved)                                                                                                           | PN    |
 | `PINNACLE_WEBHOOK_FORBIDDEN`                | 403  | Pinnacle webhook: missing / wrong `x-cell-webhook-secret`                                                                                                                                                             | PN    |
+| `WA_CREDIT_LINE_INACTIVE`                   | 409  | A send / call on a Joint Solution number whose credit line isn't active (waiting to be shared, paused by support or failed)                                                                                           | JS    |
+| `JOINT_SOLUTION_NOT_CONFIGURED`             | 409  | The Joint Solution credit line is off or has no Pinnacle console API key (superadmin settings)                                                                                                                        | JS    |
+| `JOINT_SOLUTION_KEY_INVALID`                | 422  | Pinnacle's console rejected the API key ("Authentication failed", 401 / 403)                                                                                                                                          | JS    |
+| `JOINT_SOLUTION_PARTNER_ERROR`              | 502  | Pinnacle's console refused a relay / credit line share (its words are in `details[0].message`)                                                                                                                        | JS    |
 
 `FLOW_INVALID` details are the validation issues: `{ path, message, issue, severity, nodeId?, edgeId? }` (Phase 6).
 

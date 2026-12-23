@@ -253,6 +253,10 @@ export const AUDIT_ACTIONS = [
   // IVR: Cell24x7 checks from the panel (superadmins)
   'voice_api.connection_tested',
   'voice_api.test_call_sent',
+  // JS: Pinnacle Joint Solution credit line (superadmin settings, pause / resume per number)
+  'whatsapp.joint_solution_updated',
+  'whatsapp.credit_line_suspended',
+  'whatsapp.credit_line_resumed',
 ] as const;
 
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];

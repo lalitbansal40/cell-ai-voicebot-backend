@@ -1,6 +1,10 @@
 import mongoose, { Schema, type Model, type Types } from 'mongoose';
 
-import { WHATSAPP_BILLING_LIMITS, WHATSAPP_CALL_LIMITS } from '../../config/limits';
+import {
+  WHATSAPP_BILLING_LIMITS,
+  WHATSAPP_CALL_LIMITS,
+  WHATSAPP_JOINT_LIMITS,
+} from '../../config/limits';
 import { basePlugin } from '../plugins/base';
 
 export const PLATFORM_SETTING_KEYS = [
@@ -12,6 +16,8 @@ export const PLATFORM_SETTING_KEYS = [
   'opsStatus',
   // Phase 19: who may sign up on their own
   'signup',
+  // JS: Pinnacle Joint Solution credit line for new Meta-direct numbers (superadmin)
+  'whatsappJointSolution',
 ] as const;
 export type PlatformSettingKey = (typeof PLATFORM_SETTING_KEYS)[number];
 
@@ -48,6 +54,70 @@ export interface WhatsAppEmbeddedSignupSettings {
   solutionId: string | null;
 }
 
+/** Currencies Meta's credit sharing supports (also the Joint Solution share currency). */
+export const CREDIT_LINE_CURRENCIES = ['AUD', 'EUR', 'GBP', 'IDR', 'INR', 'USD'] as const;
+export type CreditLineCurrency = (typeof CREDIT_LINE_CURRENCIES)[number];
+
+/**
+ * JS: Pinnacle Joint Solution credit line. The console API key is sealed (`sealSecret`) and
+ * never leaves the server — the API shows its last 4 characters only.
+ */
+export interface WhatsAppJointSolutionSettings {
+  enabled: boolean;
+  consoleApiKeySealed: string | null;
+  currency: CreditLineCurrency;
+  /** Minutes between the relay (console step 2) and the share (step 3). */
+  shareDelayMinutes: number;
+  /** Meta's bill is fetched and charged to wallets this often. */
+  usageEveryHours: number;
+}
+
+export const DEFAULT_WHATSAPP_JOINT_SOLUTION_SETTINGS: WhatsAppJointSolutionSettings = {
+  enabled: false,
+  consoleApiKeySealed: null,
+  currency: 'INR',
+  shareDelayMinutes: WHATSAPP_JOINT_LIMITS.shareDelayMinutesDefault,
+  usageEveryHours: WHATSAPP_JOINT_LIMITS.usageEveryHoursDefault,
+};
+
+const jointSolutionProblems = (value: unknown): string[] => {
+  const s = value as Partial<WhatsAppJointSolutionSettings> | null;
+  if (!s || typeof s !== 'object') return ['A value is required'];
+  const problems: string[] = [];
+  if (typeof s.enabled !== 'boolean') problems.push('enabled must be true or false');
+  if (
+    s.consoleApiKeySealed !== null &&
+    (typeof s.consoleApiKeySealed !== 'string' || !s.consoleApiKeySealed)
+  ) {
+    problems.push('consoleApiKeySealed must be a sealed value or null');
+  }
+  if (!CREDIT_LINE_CURRENCIES.includes(s.currency as CreditLineCurrency)) {
+    problems.push(`currency must be one of ${CREDIT_LINE_CURRENCIES.join(', ')}`);
+  }
+  const whole = (field: 'shareDelayMinutes' | 'usageEveryHours', min: number, max: number) => {
+    const n = s[field];
+    if (typeof n !== 'number' || !Number.isInteger(n) || n < min || n > max) {
+      problems.push(`${field} must be a whole number from ${String(min)} to ${String(max)}`);
+    }
+  };
+  whole(
+    'shareDelayMinutes',
+    WHATSAPP_JOINT_LIMITS.shareDelayMinutesMin,
+    WHATSAPP_JOINT_LIMITS.shareDelayMinutesMax,
+  );
+  whole(
+    'usageEveryHours',
+    WHATSAPP_JOINT_LIMITS.usageEveryHoursMin,
+    WHATSAPP_JOINT_LIMITS.usageEveryHoursMax,
+  );
+  for (const field of Object.keys(s)) {
+    if (!(field in DEFAULT_WHATSAPP_JOINT_SOLUTION_SETTINGS)) {
+      problems.push(`${field} is not a setting`);
+    }
+  }
+  return problems;
+};
+
 export const DEFAULT_WHATSAPP_CALLING_SETTINGS: WhatsAppCallingSettings = {
   markupBps: WHATSAPP_BILLING_LIMITS.defaultMarkupBps,
   platformFeePerMinuteMicros: 0,
@@ -83,6 +153,7 @@ export interface PlatformSettingsValues {
   whatsappCalling: WhatsAppCallingSettings;
   /** Phase 17: written by the ops commands (`modules/ops/ops-status.ts`), never by a form. */
   opsStatus: Record<string, unknown>;
+  whatsappJointSolution: WhatsAppJointSolutionSettings;
 }
 
 export interface PlatformSettingsDoc<K extends PlatformSettingKey = PlatformSettingKey> {
@@ -101,7 +172,11 @@ const VALUE_RANGES: {
   [
     K in Exclude<
       PlatformSettingKey,
-      'callingWindowCeiling' | 'opsStatus' | 'signup' | 'whatsappEmbeddedSignup'
+      | 'callingWindowCeiling'
+      | 'opsStatus'
+      | 'signup'
+      | 'whatsappEmbeddedSignup'
+      | 'whatsappJointSolution'
     >
   ]: Record<keyof PlatformSettingsValues[K], Range>;
 } = {
@@ -150,6 +225,7 @@ export const platformSettingProblems = (key: unknown, value: unknown): string[] 
       ? []
       : ['Unknown WhatsApp Embedded Signup setting'];
   }
+  if (key === 'whatsappJointSolution') return jointSolutionProblems(value);
   if (key === 'callingWindowCeiling') {
     const w = value as Partial<CallingWindowCeiling> | null;
     return typeof w?.start === 'string' && typeof w.end === 'string'

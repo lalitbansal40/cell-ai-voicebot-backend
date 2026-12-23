@@ -97,6 +97,8 @@ describe('phase 2 migrations', () => {
     // WCF: 0033 (Meta call errors), PMC: 0032 (calls of a managed number over Meta)
     await migrateDown(db(), MIGRATIONS, logger);
     await migrateDown(db(), MIGRATIONS, logger);
+    // JS: 0034 (Pinnacle Joint Solution credit line)
+    await migrateDown(db(), MIGRATIONS, logger);
     expect(await AccountModel.countDocuments({ slug: 'platform' })).toBe(0);
   });
 });

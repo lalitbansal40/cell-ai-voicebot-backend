@@ -6,6 +6,7 @@ import { ContactModel } from '../../db/models/contact.model';
 import { FlowVersionModel } from '../../db/models/flow-version.model';
 import { FlowModel } from '../../db/models/flow.model';
 import { MetaWebhookEventModel } from '../../db/models/meta-webhook-event.model';
+import { PlatformSettingsModel } from '../../db/models/platform-settings.model';
 import { UserModel } from '../../db/models/user.model';
 import { WebhookEndpointModel } from '../../db/models/webhook-endpoint.model';
 import { WhatsAppChannelModel } from '../../db/models/whatsapp-channel.model';
@@ -59,6 +60,12 @@ export const SEALED_FIELDS: SealedField[] = [
     name: 'whatsappChannels.metaCalling.tokenSealed',
     collection: raw(WhatsAppChannelModel),
     path: 'metaCalling.tokenSealed',
+  },
+  {
+    // JS: the Pinnacle console API key (row `whatsappJointSolution`; other rows have none)
+    name: 'platformSettings.whatsappJointSolution.consoleApiKeySealed',
+    collection: raw(PlatformSettingsModel),
+    path: 'value.consoleApiKeySealed',
   },
   {
     name: 'metaWebhookEvents.payloadSealed',

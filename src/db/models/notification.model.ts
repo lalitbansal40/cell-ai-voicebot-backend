@@ -66,6 +66,8 @@ export const NOTIFICATION_TYPES = [
   'whatsapp.scheduled_call_failed',
   // PMC: the Meta access for a managed number's calls stopped working
   'whatsapp.meta_calling_broken',
+  // JS: a Joint Solution credit line could not be shared / the console key was refused (superadmins)
+  'whatsapp.joint_credit_line_failed',
 ] as const;
 export type NotificationType = (typeof NOTIFICATION_TYPES)[number];
 

@@ -92,6 +92,10 @@ describe('Phase 9 catalogue', () => {
       'whatsapp.channel_switched_to_meta',
       // PIN: a superadmin revealed a managed number's partner API key
       'whatsapp.managed_key_revealed',
+      // JS: Pinnacle Joint Solution credit line
+      'whatsapp.joint_solution_updated',
+      'whatsapp.credit_line_suspended',
+      'whatsapp.credit_line_resumed',
     ]);
   });
 
@@ -110,6 +114,8 @@ describe('Phase 9 catalogue', () => {
       'whatsapp.provider_balance_low',
       // SAC-T4: Meta stopped delivering a number's events to us
       'whatsapp.webhook_missing',
+      // JS: a Joint Solution credit line failed / the console key was refused (superadmins)
+      'whatsapp.joint_credit_line_failed',
     ]);
     expect(WS_EVENT_TYPES).toContain('whatsapp.channel.updated');
     expect(QUEUES.whatsapp).toBe('whatsapp');
