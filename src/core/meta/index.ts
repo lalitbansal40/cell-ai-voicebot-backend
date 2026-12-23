@@ -65,6 +65,24 @@ export {
   type FakePinnacleClient,
 } from './fake-pinnacle';
 
+export {
+  consoleError,
+  createPinnacleConsoleClient,
+  isConsoleFailureBody,
+  JOINT_CONSOLE_PATHS,
+  type JointRelayInput,
+  type JointShareInput,
+  type PinnacleConsoleClient,
+  type PinnacleConsoleClientOptions,
+} from './pinnacle-console.client';
+export {
+  createFakePinnacleConsoleClient,
+  FAKE_CONSOLE_KEY_PREFIXES,
+  fakeConsoleFailure,
+  type FakeConsoleCall,
+  type FakePinnacleConsoleClient,
+} from './fake-pinnacle-console';
+
 export type MetaEnv = Pick<
   Env,
   | 'META_PROVIDER'

@@ -1,10 +1,17 @@
 import type { Redis } from 'ioredis';
 
 import type { Env } from '../../config/env';
-import type { MetaClient, PinnacleClient } from '../../core/meta';
+import {
+  createFakePinnacleConsoleClient,
+  createPinnacleConsoleClient,
+  type MetaClient,
+  type PinnacleClient,
+  type PinnacleConsoleClient,
+} from '../../core/meta';
 import type { WhatsAppChannelDoc } from '../../db/models/whatsapp-channel.model';
 import { open, seal, type SecretKey } from '../../shared/crypto/secret-box';
 import { AppError } from '../../shared/errors/app-error';
+import { getLogger } from '../../shared/logger';
 
 /** Everything the WhatsApp services need (built once by the server, injected in tests). */
 export interface WhatsAppContext {
@@ -12,6 +19,8 @@ export interface WhatsAppContext {
   meta: MetaClient;
   /** PN: the Pinnacle partner API for managed numbers (`null` / absent when off). */
   pinnacle?: PinnacleClient | null;
+  /** JS: Pinnacle's console API (Joint Solution credit line); default from `jointConsoleOf`. */
+  jointConsole?: PinnacleConsoleClient | null;
   redis: Redis;
   /** Secret-box key (`secretBoxKey(env)`) — seals business tokens and PINs. */
   key: SecretKey;
@@ -29,6 +38,28 @@ export interface CallsFastPathEvent {
   /** `connect` / `terminate` / `RINGING` / `ACCEPTED` / `REJECTED` … */
   kind: string;
 }
+
+let defaultConsole: { fake: boolean; client: PinnacleConsoleClient } | null = null;
+
+/**
+ * JS: the Pinnacle console client — the injected one, else the fake with the fake Meta
+ * provider, else the real console (fixed URL, no env variable: the key is a platform setting).
+ */
+export const jointConsoleOf = (
+  ctx: Pick<WhatsAppContext, 'meta' | 'jointConsole'>,
+): PinnacleConsoleClient => {
+  if (ctx.jointConsole) return ctx.jointConsole;
+  const fake = ctx.meta.provider === 'fake';
+  if (defaultConsole?.fake !== fake) {
+    defaultConsole = {
+      fake,
+      client: fake
+        ? createFakePinnacleConsoleClient()
+        : createPinnacleConsoleClient({ logger: getLogger() }),
+    };
+  }
+  return defaultConsole.client;
+};
 
 export const nowOf = (ctx: Pick<WhatsAppContext, 'now'>): Date => ctx.now?.() ?? new Date();
 
