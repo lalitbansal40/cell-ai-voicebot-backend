@@ -30,6 +30,10 @@ Every request also passes the global limit of 1,200 a minute per IP. API keys ha
 
 - `POST /api/v1/wallet/topups`
 - `POST /api/v1/admin/accounts`
+- `POST /api/v1/admin/platform-team`
+- `PATCH /api/v1/admin/platform-team/{id}`
+- `DELETE /api/v1/admin/platform-team/{id}`
+- `POST /api/v1/admin/platform-team/{id}/password`
 - `POST /api/v1/agents/{id}/functions/{fnId}/test`
 - `POST /api/v1/agents/{id}/playground/sessions/{sid}/messages`
 - `POST /api/v1/campaigns`

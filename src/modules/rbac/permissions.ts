@@ -94,5 +94,17 @@ export const PLATFORM_PERMISSIONS = [
 
 export type PlatformPermission = (typeof PLATFORM_PERMISSIONS)[number];
 
+/** Platform team (`platformRole: 'staff'`): Accounts only (list, add, view, login-as view / act). */
+export const STAFF_PLATFORM_PERMISSIONS: readonly PlatformPermission[] = [
+  'platform.accounts.read',
+  'platform.impersonate',
+];
+
+/** Platform permissions of a platform role (none for everyone else). */
+export const platformPermissionsOf = (
+  role: 'superadmin' | 'staff' | null | undefined,
+): readonly PlatformPermission[] =>
+  role === 'superadmin' ? PLATFORM_PERMISSIONS : role === 'staff' ? STAFF_PLATFORM_PERMISSIONS : [];
+
 export const isPermission = (value: string): value is Permission =>
   Object.hasOwn(PERMISSION_INFO, value);

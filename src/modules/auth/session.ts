@@ -11,7 +11,7 @@ import { RoleModel, type RoleDoc } from '../../db/models/role.model';
 import { UserModel, type UserDoc } from '../../db/models/user.model';
 import { UnauthenticatedError } from '../../shared/errors/app-error';
 import { kindOf } from '../account/kinds';
-import { PLATFORM_PERMISSIONS } from '../rbac/permissions';
+import { platformPermissionsOf } from '../rbac/permissions';
 
 import { REFRESH_COOKIE, REFRESH_COOKIE_PATH } from './auth.constants';
 import { issueRefresh, refreshTtlMs, type SessionMeta } from './refresh.service';
@@ -25,7 +25,7 @@ export interface PublicUser {
   status: UserDoc['status'];
   emailVerifiedAt: string | null;
   lastLoginAt: string | null;
-  platformRole: 'superadmin' | null;
+  platformRole: 'superadmin' | 'staff' | null;
   /** Phase 12: WhatsApp calls ring only `available` users. */
   callAvailability: 'available' | 'busy' | 'offline';
   createdAt: string;
@@ -161,8 +161,8 @@ export const buildSessionBody = (
   impersonation: Impersonation | null = null,
 ): AuthSessionBody => {
   const permissions = new Set(parts.role.permissions);
-  if (parts.user.platformRole === 'superadmin' && !impersonation) {
-    for (const p of PLATFORM_PERMISSIONS) permissions.add(p);
+  if (!impersonation) {
+    for (const p of platformPermissionsOf(parts.user.platformRole)) permissions.add(p);
   }
   return {
     user: toPublicUser(parts.user),

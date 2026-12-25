@@ -26,6 +26,8 @@ export const PURGE_KEEP = new Set([
   'paymentEvents',
   'statsDaily',
   'whatsappBillingDaily',
+  // JS: Meta bill of Joint Solution numbers charged to the wallet (DATA_MAP: keep)
+  'whatsappJointUsage',
   'suppressions',
 ]);
 

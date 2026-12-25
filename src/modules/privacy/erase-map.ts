@@ -589,6 +589,7 @@ export const ERASE_MAP: EraseEntry[] = [
     'rateCards',
     'whatsappRateCards',
     'whatsappBillingDaily',
+    'whatsappJointUsage',
     'platformSettings',
     'analyticsMarks',
     'reportSubscriptions',

@@ -189,6 +189,11 @@ export const AUDIT_ACTIONS = [
   'account.signed_up',
   'account.reseller_changed',
   'platform.signup_settings_updated',
+  // Platform team (staff: Accounts only)
+  'platform.team_member_added',
+  'platform.team_member_updated',
+  'platform.team_member_password_reset',
+  'platform.team_member_removed',
   'reseller.approved',
   'reseller.customer_created',
   'reseller.customer_suspended',

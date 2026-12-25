@@ -99,6 +99,8 @@ describe('phase 2 migrations', () => {
     await migrateDown(db(), MIGRATIONS, logger);
     // JS: 0034 (Pinnacle Joint Solution credit line)
     await migrateDown(db(), MIGRATIONS, logger);
+    // platform team: 0035 (accounts.createdBy)
+    await migrateDown(db(), MIGRATIONS, logger);
     expect(await AccountModel.countDocuments({ slug: 'platform' })).toBe(0);
   });
 });

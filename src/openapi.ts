@@ -9,6 +9,7 @@ import './modules/account/account.schema';
 import './modules/admin/admin-ai.schema';
 import './modules/admin/admin-billing.schema';
 import './modules/admin/admin.schema';
+import './modules/admin/platform-team.schema';
 import './modules/ai-agents/agents.schema';
 import './modules/ai-agents/playground.schema';
 import './modules/api-keys/api-keys.schema';

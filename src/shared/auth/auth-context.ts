@@ -15,7 +15,8 @@ export interface AuthContext {
   roleKey?: string;
   permissions: ReadonlySet<string>;
   scopes?: ReadonlySet<string>;
-  platformRole?: 'superadmin';
+  /** Not while impersonating. `staff` = platform team (Accounts only). */
+  platformRole?: 'superadmin' | 'staff';
   /** Superadmin acting as this user (impersonation token). */
   impersonatorId?: string;
   /** Phase 19: login-as mode / who did it (only with `impersonatorId`). */

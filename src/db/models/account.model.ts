@@ -187,8 +187,23 @@ export const defaultResellerInfo = (status: ResellerStatus = 'active'): Reseller
   brand: null,
 });
 
+/**
+ * Who made the account: `self` (signed up), `superadmin` / `staff` (platform team, Admin →
+ * Accounts), `reseller` (a reseller's customer), `unknown` (old rows with no trace). `email` is
+ * a copy taken at creation, so it still shows after that user is removed.
+ */
+export const ACCOUNT_CREATORS = ['self', 'superadmin', 'staff', 'reseller', 'unknown'] as const;
+export type AccountCreatorKind = (typeof ACCOUNT_CREATORS)[number];
+export interface AccountCreatedBy {
+  kind: AccountCreatorKind;
+  userId: Types.ObjectId | null;
+  email: string | null;
+}
+
 export interface AccountDoc {
   _id: Types.ObjectId;
+  /** Absent on rows migration 0035 hasn't reached. */
+  createdBy?: AccountCreatedBy | null;
   /** Phase 19 (absent on rows the migration hasn't reached = business). */
   kind: AccountKind;
   /** The reseller this business belongs to (one level only); null = direct. */
@@ -429,6 +444,17 @@ const schema = new Schema<AccountDoc>({
   name: { type: String, required: true, trim: true, maxlength: 80 },
   kind: { type: String, enum: ACCOUNT_KINDS, default: 'business', required: true },
   parentAccountId: { type: Schema.Types.ObjectId, default: null },
+  createdBy: {
+    type: new Schema<AccountCreatedBy>(
+      {
+        kind: { type: String, enum: ACCOUNT_CREATORS, required: true },
+        userId: { type: Schema.Types.ObjectId, default: null },
+        email: { type: String, default: null, maxlength: 254 },
+      },
+      { _id: false },
+    ),
+    default: null,
+  },
   reseller: {
     type: new Schema<ResellerInfo>(
       {

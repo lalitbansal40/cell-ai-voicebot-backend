@@ -4,7 +4,7 @@ import { AccountModel } from '../../db/models/account.model';
 import { RoleModel } from '../../db/models/role.model';
 import { UserModel } from '../../db/models/user.model';
 import { verifyAccessToken } from '../../modules/auth/tokens';
-import { PLATFORM_PERMISSIONS } from '../../modules/rbac/permissions';
+import { platformPermissionsOf } from '../../modules/rbac/permissions';
 import { AppError, UnauthenticatedError } from '../errors/app-error';
 
 import { apiKeyContext, isApiKeyRequest, resolveApiKey } from './api-key-auth';
@@ -68,7 +68,8 @@ export const authenticate = (
     ]);
     if (!role || !account) throw new UnauthenticatedError();
 
-    const superadmin = user.platformRole === 'superadmin' && !claims.imp;
+    const platformRole = claims.imp ? null : (user.platformRole ?? null);
+    const superadmin = platformRole === 'superadmin';
     if (account.status === 'deleted') throw new UnauthenticatedError();
     if (
       account.status === 'suspended' &&
@@ -80,7 +81,7 @@ export const authenticate = (
     }
 
     const permissions = new Set<string>(role.permissions);
-    if (superadmin) for (const p of PLATFORM_PERMISSIONS) permissions.add(p);
+    for (const p of platformPermissionsOf(platformRole)) permissions.add(p);
 
     req.auth = {
       kind: 'user',
@@ -89,7 +90,7 @@ export const authenticate = (
       roleId: role._id.toString(),
       roleKey: role.key,
       permissions,
-      ...(superadmin ? { platformRole: 'superadmin' as const } : {}),
+      ...(platformRole ? { platformRole } : {}),
       ...(claims.imp
         ? {
             impersonatorId: claims.imp,

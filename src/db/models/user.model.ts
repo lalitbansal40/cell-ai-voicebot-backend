@@ -5,7 +5,9 @@ import { softDeletePlugin } from '../plugins/soft-delete';
 import { tenantPlugin } from '../plugins/tenant';
 
 export type UserStatus = 'invited' | 'active' | 'disabled';
-export type PlatformRole = 'superadmin';
+/** `staff` (platform team): Accounts only — list, add, view, login-as (view / act). */
+export const PLATFORM_ROLES = ['superadmin', 'staff'] as const;
+export type PlatformRole = (typeof PLATFORM_ROLES)[number];
 
 /**
  * WhatsApp calls (Phase 12): `available` users who are online ring for incoming
@@ -69,7 +71,7 @@ const schema = new Schema<UserDoc>({
   status: { type: String, enum: ['invited', 'active', 'disabled'], required: true },
   emailVerifiedAt: { type: Date, default: null },
   tokenVersion: { type: Number, default: 0, required: true },
-  platformRole: { type: String, enum: ['superadmin', null], default: null },
+  platformRole: { type: String, enum: [...PLATFORM_ROLES, null], default: null },
   invite: {
     type: new Schema<UserInvite>(
       {

@@ -43,6 +43,19 @@ export const requirePlatformAdmin = (): RequestHandler => (req, _res, next) => {
 };
 
 /**
+ * Platform superadmin OR platform team (`staff`) — never while impersonating. Only the Accounts
+ * routes (list, add, view, login-as) use it; everything else stays `requirePlatformAdmin`.
+ */
+export const requirePlatformStaff = (): RequestHandler => (req, _res, next) => {
+  const auth = requireAuth(req);
+  if (auth.impersonatorId) throw new ForbiddenError();
+  if (auth.platformRole !== 'superadmin' && auth.platformRole !== 'staff') {
+    throw new ForbiddenError();
+  }
+  next();
+};
+
+/**
  * Changes refused while **viewing** as a user (login-as `view`). A login-as `act` session
  * (Phase 19) and a superadmin `full` session (SAC) may do them; sensitive ones use
  * `blockSensitiveWhenImpersonating`.

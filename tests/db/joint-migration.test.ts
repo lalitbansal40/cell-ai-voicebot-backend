@@ -15,7 +15,6 @@ describe('0034-joint-credit-line', () => {
   it('stamps every existing non-Pinnacle row platform_meta (customer-pays too; managed null), idempotent, reversible', async () => {
     const migration = MIGRATIONS.find((item) => item.name === '0034-joint-credit-line');
     if (!migration) throw new Error('0034 migration missing');
-    expect(MIGRATIONS.at(-1)).toBe(migration);
     const channels = db().collection('whatsappChannels');
     const attached = new Types.ObjectId();
     const failedBsp = new Types.ObjectId();

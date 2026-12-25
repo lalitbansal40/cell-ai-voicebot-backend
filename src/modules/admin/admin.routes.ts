@@ -9,7 +9,10 @@ import { created, noContent, ok } from '../../shared/http/envelope';
 import { getLogger } from '../../shared/logger';
 import { authenticate } from '../../shared/middlewares/authenticate';
 import { createRateLimiter } from '../../shared/middlewares/rate-limit';
-import { requirePlatformAdmin } from '../../shared/middlewares/require-permission';
+import {
+  requirePlatformAdmin,
+  requirePlatformStaff,
+} from '../../shared/middlewares/require-permission';
 import { handle } from '../../shared/middlewares/validate';
 import { requireFreshMfa } from '../auth/mfa.service';
 import { createWhatsAppAdminRouter } from '../whatsapp/whatsapp-admin.routes';
@@ -59,6 +62,7 @@ import {
   suspendResellerCustomers,
   writeSignupSettings,
 } from './admin.service';
+import { createPlatformTeamRouter } from './platform-team.routes';
 import { createSystemStatus } from './system.service';
 
 /** `/api/v1/admin` — platform superadmin only. */
@@ -85,8 +89,51 @@ export const createAdminRouter = ({
     noContent(res);
   });
 
-  router.use(requirePlatformAdmin());
   const fresh = requireFreshMfa(env.MFA_ENFORCED_FOR_ADMINS);
+
+  // Platform team (`staff`) and superadmins: Accounts only — list, add, view, login-as.
+  const staff = requirePlatformStaff();
+  const createAccountLimit = createRateLimiter({ windowMs: 60 * 60 * 1000, limit: 60 });
+  router.get(
+    '/accounts',
+    staff,
+    ...handle({ query: ListAccountsQuery }, async ({ query, res }) => {
+      const { items, meta } = await listAccounts(query);
+      ok(res, items, meta);
+    }),
+  );
+  router.post(
+    '/accounts',
+    staff,
+    createAccountLimit,
+    fresh,
+    ...handle({ body: CreateAccountBody }, async ({ body, req, res }) => {
+      created(res, await createAccount(req, body));
+    }),
+  );
+  router.get(
+    '/accounts/:id',
+    staff,
+    ...handle({ params: AccountIdParams }, async ({ params, req, res }) => {
+      ok(res, await accountDetail(params.id, req));
+    }),
+  );
+  router.post(
+    '/accounts/:id/impersonate',
+    staff,
+    fresh,
+    ...handle(
+      { params: AccountIdParams, body: ImpersonateBody },
+      async ({ params, body, req, res }) => {
+        res.set('Cache-Control', 'no-store');
+        ok(res, await impersonate(req, params.id, body.mode));
+      },
+    ),
+  );
+
+  // everything below: platform superadmin only
+  router.use(requirePlatformAdmin());
+  router.use(createPlatformTeamRouter({ fresh }));
 
   // Phase 17: Admin → System (created on first use: it opens read-only queue handles)
   let system: ReturnType<typeof createSystemStatus> | undefined;
@@ -99,22 +146,6 @@ export const createAdminRouter = ({
     });
     ok(res, await system.read());
   });
-  const createAccountLimit = createRateLimiter({ windowMs: 60 * 60 * 1000, limit: 60 });
-  router.get(
-    '/accounts',
-    ...handle({ query: ListAccountsQuery }, async ({ query, res }) => {
-      const { items, meta } = await listAccounts(query);
-      ok(res, items, meta);
-    }),
-  );
-  router.post(
-    '/accounts',
-    createAccountLimit,
-    fresh,
-    ...handle({ body: CreateAccountBody }, async ({ body, req, res }) => {
-      created(res, await createAccount(req, body));
-    }),
-  );
   router.patch(
     '/accounts/:id/voice-line',
     ...handle(
@@ -168,12 +199,6 @@ export const createAdminRouter = ({
         noContent(res);
       },
     ),
-  );
-  router.get(
-    '/accounts/:id',
-    ...handle({ params: AccountIdParams }, async ({ params, res }) => {
-      ok(res, await accountDetail(params.id));
-    }),
   );
   router.post(
     '/accounts/:id/suspend',
@@ -253,17 +278,6 @@ export const createAdminRouter = ({
     ...handle({ params: AccountCampaignParams }, async ({ params, req, res }) => {
       ok(res, await resumeAdminPaused(req, params.id, params.campaignId));
     }),
-  );
-  router.post(
-    '/accounts/:id/impersonate',
-    fresh,
-    ...handle(
-      { params: AccountIdParams, body: ImpersonateBody },
-      async ({ params, body, req, res }) => {
-        res.set('Cache-Control', 'no-store');
-        ok(res, await impersonate(req, params.id, body.mode));
-      },
-    ),
   );
   router.use(createAdminBillingRouter({ env }));
   router.use(createAdminAiRouter({ env, provider }));

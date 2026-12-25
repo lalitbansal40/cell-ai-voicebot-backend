@@ -26,9 +26,14 @@ import { UserModel, type UserDoc } from '../../db/models/user.model';
 import { WalletModel } from '../../db/models/wallet.model';
 import { requireAuth } from '../../shared/auth/auth-context';
 import { toObjectId } from '../../shared/auth/tenant';
-import { ConflictError, NotFoundError, ValidationError } from '../../shared/errors/app-error';
+import {
+  ConflictError,
+  ForbiddenError,
+  NotFoundError,
+  ValidationError,
+} from '../../shared/errors/app-error';
 import { getLogger } from '../../shared/logger';
-import { createAccountWithOwner } from '../account/create';
+import { createAccountWithOwner, creatorOf } from '../account/create';
 import { findReseller, getSignupSettings, kindOf } from '../account/kinds';
 import type { AuditAction } from '../audit/audit-actions';
 import { recordAudit } from '../audit/audit.service';
@@ -114,6 +119,10 @@ export const createAccount = async (req: Request, body: z.infer<typeof CreateAcc
     timezone: body.timezone,
     kind,
     parentAccountId: parent?._id ?? null,
+    createdBy: await creatorOf(
+      requireAuth(req),
+      requireAuth(req).platformRole === 'staff' ? 'staff' : 'superadmin',
+    ),
   });
   await auditBothSides(req, made.account, 'account.created', {
     kind,
@@ -165,6 +174,12 @@ export const setOwnerPassword = async (
   );
   await auditBothSides(req, account, 'auth.password_reset');
 };
+
+/** `Created by` of Admin → Accounts (`null` = not known). */
+export const createdByView = (a: Pick<AccountDoc, 'createdBy'>) =>
+  a.createdBy && a.createdBy.kind !== 'unknown'
+    ? { kind: a.createdBy.kind, email: a.createdBy.email ?? null }
+    : null;
 
 export const listAccounts = async (query: z.infer<typeof ListAccountsQuery>) => {
   const filter: Record<string, unknown> = { isPlatform: { $ne: true } };
@@ -230,6 +245,7 @@ export const listAccounts = async (query: z.infer<typeof ListAccountsQuery>) => 
         : null,
       customersCount: kindOf(a) === 'reseller' ? (customersOf.get(a._id.toString()) ?? 0) : null,
       resellerStatus: kindOf(a) === 'reseller' ? (a.reseller?.status ?? 'active') : null,
+      createdBy: createdByView(a),
       createdAt: a.createdAt.toISOString(),
     })),
     meta: {
@@ -244,7 +260,9 @@ export const listAccounts = async (query: z.infer<typeof ListAccountsQuery>) => 
 /** Campaigns paused by the platform team, listed on the account detail (newest first). */
 const ADMIN_PAUSED_LIST_MAX = 100;
 
-export const accountDetail = async (id: string) => {
+export const accountDetail = async (id: string, req?: Request) => {
+  // the platform team (staff) doesn't see the account's audit trail or number internals
+  const staff = req ? requireAuth(req).platformRole === 'staff' : false;
   const account = await findCustomerAccount(id);
   const [owner, byStatus, recent, activeCampaigns, adminPaused] = await Promise.all([
     account.ownerId ? UserModel.findById(account.ownerId).lean<UserDoc>() : null,
@@ -294,7 +312,10 @@ export const accountDetail = async (id: string) => {
     retention: retentionViewOf(account),
     adminPausedCampaigns: adminPaused.map((c) => ({ id: c._id.toString(), name: c.name })),
     ...(await accountWhatsApp(account._id)),
-    recentAudit: recent.map((r) => ({
+    // the platform team doesn't see the numbers' partner / billing internals either
+    ...(staff ? { whatsappChannels: [] } : {}),
+    createdBy: createdByView(account),
+    recentAudit: (staff ? [] : recent).map((r) => ({
       id: r._id.toString(),
       action: r.action,
       actor: {
@@ -429,12 +450,17 @@ export const impersonate = async (
   req: Request,
   id: string,
   mode: LoginAsMode = 'view',
-): Promise<AuthSession> =>
-  startLoginAs(req, await findCustomerAccount(id), {
+): Promise<AuthSession> => {
+  // Full access stays with superadmins; the platform team logs in as `view` / `act` only
+  if (mode === 'full' && requireAuth(req).platformRole !== 'superadmin') {
+    throw new ForbiddenError();
+  }
+  return startLoginAs(req, await findCustomerAccount(id), {
     mode,
     kind: 'superadmin',
     action: mode === 'full' ? 'auth.login_as_full_started' : 'admin.impersonation_started',
   });
+};
 
 export const stopImpersonation = async (req: Request): Promise<void> => {
   const auth = requireAuth(req);

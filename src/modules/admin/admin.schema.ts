@@ -1,5 +1,5 @@
 import { PUBLIC_API_LIMITS, ACCOUNT_LIMIT_RANGES } from '../../config/limits';
-import { ACCOUNT_VOICE_LINES } from '../../db/models/account.model';
+import { ACCOUNT_CREATORS, ACCOUNT_VOICE_LINES } from '../../db/models/account.model';
 import { META_PAYERS } from '../../db/models/whatsapp-channel.model';
 import { OffsetPageMetaSchema } from '../../shared/openapi/common.schemas';
 import { registry } from '../../shared/openapi/registry';
@@ -99,6 +99,20 @@ export const AccountLimitsSchema = registry.register(
   z.object({ maxConcurrentCalls: z.number().int(), dialsPerMinute: z.number().int() }),
 );
 
+export const AccountCreatedBySchema = registry.register(
+  'AccountCreatedBy',
+  z
+    .object({
+      kind: z.enum(ACCOUNT_CREATORS).exclude(['unknown']),
+      email: z.string().nullable(),
+    })
+    .nullable()
+    .openapi({
+      description:
+        'Who made the account: `self` (signed up; the owner’s e-mail), `superadmin` / `staff` (platform team), `reseller`. `null` = not known (old accounts).',
+    }),
+);
+
 export const AdminAccountRowSchema = registry.register(
   'AdminAccountRow',
   z.object({
@@ -112,6 +126,7 @@ export const AdminAccountRowSchema = registry.register(
     parent: z.object({ id: z.string(), name: z.string() }).nullable(),
     customersCount: z.number().int().nullable().openapi({ description: 'Resellers only' }),
     resellerStatus: z.enum(['active', 'pending_approval']).nullable(),
+    createdBy: AccountCreatedBySchema,
     createdAt: z.string(),
   }),
 );
@@ -167,8 +182,13 @@ export const AdminAccountDetailSchema = registry.register(
         description:
           'Who pays Meta for WhatsApp numbers connected from now on (Phase 9) and the account price override — null = the global settings (Phase 11)',
       }),
-    whatsappChannels: z.array(AdminWhatsAppChannelRowSchema),
-    recentAudit: z.array(AuditEntrySchema),
+    whatsappChannels: z
+      .array(AdminWhatsAppChannelRowSchema)
+      .openapi({ description: 'Empty for the platform team (staff)' }),
+    createdBy: AccountCreatedBySchema,
+    recentAudit: z
+      .array(AuditEntrySchema)
+      .openapi({ description: 'Empty for the platform team (staff)' }),
   }),
 );
 
@@ -181,7 +201,7 @@ registry.registerPath({
   method: 'get',
   path: '/api/v1/admin/accounts',
   tags,
-  summary: 'All customer accounts (superadmin)',
+  summary: 'All customer accounts (superadmin or platform team)',
   security: bearer,
   request: { query: ListAccountsQuery },
   responses: {
@@ -206,7 +226,8 @@ registry.registerPath({
   method: 'post',
   path: '/api/v1/admin/accounts',
   tags,
-  summary: 'Create a customer account with an owner who can sign in at once (superadmin)',
+  summary:
+    'Create a customer account with an owner who can sign in at once (superadmin or platform team)',
   security: bearer,
   request: json(CreateAccountBody),
   responses: {
@@ -239,7 +260,8 @@ registry.registerPath({
   method: 'get',
   path: '/api/v1/admin/accounts/{id}',
   tags,
-  summary: 'Account detail with owner, user counts and recent audit (superadmin)',
+  summary:
+    'Account detail with owner, user counts and recent audit (superadmin; platform team without the audit)',
   security: bearer,
   request: { params: AccountIdParams },
   responses: { 200: ok(AdminAccountDetailSchema), 403: errors[403], 404: errors[404] },
@@ -269,7 +291,8 @@ registry.registerPath({
   method: 'post',
   path: '/api/v1/admin/accounts/{id}/impersonate',
   tags,
-  summary: 'View as the account owner for 30 minutes (no refresh cookie; audited)',
+  summary:
+    'Log in as the account owner (no refresh cookie; audited). Platform team: `view` / `act` only',
   security: bearer,
   request: { params: AccountIdParams },
   responses: { 200: ok(AuthSessionSchema), 403: errors[403], 404: errors[404], 409: errors[409] },

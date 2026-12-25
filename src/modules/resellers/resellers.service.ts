@@ -20,7 +20,7 @@ import {
   ValidationError,
 } from '../../shared/errors/app-error';
 import { getLogger } from '../../shared/logger';
-import { createAccountWithOwner } from '../account/create';
+import { createAccountWithOwner, creatorOf } from '../account/create';
 import { kindOf } from '../account/kinds';
 import type { AuditAction } from '../audit/audit-actions';
 import { recordAudit } from '../audit/audit.service';
@@ -264,6 +264,7 @@ export const createCustomer = async (req: Request, body: NewCustomerInput) => {
     timezone: body.timezone,
     kind: 'business',
     parentAccountId: reseller._id,
+    createdBy: await creatorOf(requireAuth(req), 'reseller'),
   });
   await auditBoth(req, reseller, made.account._id, 'reseller.customer_created', {
     startingCreditMicros: body.startingCreditMicros ?? 0,

@@ -34,6 +34,7 @@ import { waScheduledCallsMigration } from './0031-wa-scheduled-calls';
 import { waMetaCallingMigration } from './0032-wa-meta-calling';
 import { metaCallErrorsMigration } from './0033-meta-call-errors';
 import { jointCreditLineMigration } from './0034-joint-credit-line';
+import { accountCreatedByMigration } from './0035-account-created-by';
 
 /** Ordered migration registry. Add new files here (no fs globbing — keeps builds simple). */
 export const MIGRATIONS: Migration[] = [
@@ -71,4 +72,5 @@ export const MIGRATIONS: Migration[] = [
   waMetaCallingMigration,
   metaCallErrorsMigration,
   jointCreditLineMigration,
+  accountCreatedByMigration,
 ];

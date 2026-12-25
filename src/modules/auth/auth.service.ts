@@ -91,7 +91,7 @@ export const signup = async (
     if (!user) throw new Error('user not created');
     await AccountModel.updateOne(
       { _id: account._id },
-      { $set: { ownerId: user._id } },
+      { $set: { ownerId: user._id, createdBy: { kind: 'self', userId: user._id, email } } },
       { session },
     );
     return user;

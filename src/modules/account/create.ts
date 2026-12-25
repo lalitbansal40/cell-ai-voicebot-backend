@@ -4,12 +4,14 @@ import { createWallet } from '../../core/billing/wallets';
 import {
   AccountModel,
   defaultResellerInfo,
+  type AccountCreatedBy,
   type AccountDoc,
   type AccountKind,
   type ResellerStatus,
 } from '../../db/models/account.model';
 import { UserModel, type UserDoc } from '../../db/models/user.model';
 import { withTransaction } from '../../db/transaction';
+import type { AuthContext } from '../../shared/auth/auth-context';
 import { ConflictError, ValidationError } from '../../shared/errors/app-error';
 import { hashPassword, validatePasswordPolicy } from '../auth/password';
 import { syncSystemRoles } from '../rbac/roles.service';
@@ -27,7 +29,22 @@ export interface NewAccountInput {
   /** A business under this reseller. */
   parentAccountId?: Types.ObjectId | null;
   resellerStatus?: ResellerStatus;
+  /** Who is making it (platform team member or reseller user). */
+  createdBy: AccountCreatedBy;
 }
+
+/** The signed-in user who is making an account, as its `createdBy` (e-mail copied now). */
+export const creatorOf = async (
+  auth: AuthContext,
+  kind: AccountCreatedBy['kind'],
+): Promise<AccountCreatedBy> => {
+  const user = auth.userId
+    ? await UserModel.findById(auth.userId)
+        .select({ email: 1 })
+        .lean<Pick<UserDoc, '_id' | 'email'>>()
+    : null;
+  return { kind, userId: user?._id ?? null, email: user?.email ?? null };
+};
 
 const duplicate = () =>
   new ConflictError('CONFLICT_DUPLICATE', 'This e-mail already belongs to a user.');
@@ -60,6 +77,7 @@ export const createAccountWithOwner = async (
             kind,
             parentAccountId: kind === 'business' ? (input.parentAccountId ?? null) : null,
             reseller: kind === 'reseller' ? defaultResellerInfo(input.resellerStatus) : null,
+            createdBy: input.createdBy,
             ...(input.timezone ? { timezone: input.timezone } : {}),
           },
         ],

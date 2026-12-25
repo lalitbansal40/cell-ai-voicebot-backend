@@ -128,7 +128,11 @@
           "status": { "type": "string", "enum": ["invited", "active", "disabled"] },
           "emailVerifiedAt": { "type": ["string", "null"] },
           "lastLoginAt": { "type": ["string", "null"] },
-          "platformRole": { "type": ["string", "null"], "enum": ["superadmin", null] },
+          "platformRole": {
+            "type": ["string", "null"],
+            "enum": ["superadmin", "staff", null],
+            "description": "`staff` = platform team (Accounts only)"
+          },
           "callAvailability": { "type": "string", "enum": ["available", "busy", "offline"] },
           "createdAt": { "type": "string" }
         },
@@ -1298,6 +1302,10 @@
               "account.signed_up",
               "account.reseller_changed",
               "platform.signup_settings_updated",
+              "platform.team_member_added",
+              "platform.team_member_updated",
+              "platform.team_member_password_reset",
+              "platform.team_member_removed",
               "reseller.approved",
               "reseller.customer_created",
               "reseller.customer_suspended",
@@ -1638,6 +1646,15 @@
         },
         "required": ["maxConcurrentCalls", "dialsPerMinute"]
       },
+      "AccountCreatedBy": {
+        "type": ["object", "null"],
+        "properties": {
+          "kind": { "type": "string", "enum": ["self", "superadmin", "staff", "reseller"] },
+          "email": { "type": ["string", "null"] }
+        },
+        "required": ["kind", "email"],
+        "description": "Who made the account: `self` (signed up; the owner’s e-mail), `superadmin` / `staff` (platform team), `reseller`. `null` = not known (old accounts)."
+      },
       "AdminAccountRow": {
         "type": "object",
         "properties": {
@@ -1658,6 +1675,7 @@
             "type": ["string", "null"],
             "enum": ["active", "pending_approval", null]
           },
+          "createdBy": { "$ref": "#/components/schemas/AccountCreatedBy" },
           "createdAt": { "type": "string" }
         },
         "required": [
@@ -1671,6 +1689,7 @@
           "parent",
           "customersCount",
           "resellerStatus",
+          "createdBy",
           "createdAt"
         ]
       },
@@ -1858,9 +1877,15 @@
                 "creditLineSuspendReason",
                 "creditLineError"
               ]
-            }
+            },
+            "description": "Empty for the platform team (staff)"
           },
-          "recentAudit": { "type": "array", "items": { "$ref": "#/components/schemas/AuditEntry" } }
+          "createdBy": { "$ref": "#/components/schemas/AccountCreatedBy" },
+          "recentAudit": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/AuditEntry" },
+            "description": "Empty for the platform team (staff)"
+          }
         },
         "required": [
           "account",
@@ -1878,6 +1903,7 @@
           "adminPausedCampaigns",
           "whatsappBilling",
           "whatsappChannels",
+          "createdBy",
           "recentAudit"
         ]
       },
@@ -2046,6 +2072,33 @@
           "sip",
           "whatsappCalls",
           "voiceApi"
+        ]
+      },
+      "PlatformMember": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "email": { "type": "string" },
+          "platformRole": {
+            "type": "string",
+            "enum": ["superadmin", "staff"],
+            "description": "`staff` = Admin → Accounts only (list, add, view, login-as view / act)"
+          },
+          "status": { "type": "string", "enum": ["active", "disabled"] },
+          "lastLoginAt": { "type": ["string", "null"] },
+          "accountsCreated": { "type": "integer", "description": "Accounts this person added" },
+          "createdAt": { "type": "string" }
+        },
+        "required": [
+          "id",
+          "name",
+          "email",
+          "platformRole",
+          "status",
+          "lastLoginAt",
+          "accountsCreated",
+          "createdAt"
         ]
       },
       "AgentFunction": {
@@ -15188,7 +15241,7 @@
     "/api/v1/admin/accounts": {
       "get": {
         "tags": ["Superadmin"],
-        "summary": "All customer accounts (superadmin)",
+        "summary": "All customer accounts (superadmin or platform team)",
         "security": [{ "bearerAuth": [] }],
         "parameters": [
           {
@@ -15264,7 +15317,7 @@
       },
       "post": {
         "tags": ["Superadmin"],
-        "summary": "Create a customer account with an owner who can sign in at once (superadmin)",
+        "summary": "Create a customer account with an owner who can sign in at once (superadmin or platform team)",
         "security": [{ "bearerAuth": [] }],
         "requestBody": {
           "content": {
@@ -15410,7 +15463,7 @@
     "/api/v1/admin/accounts/{id}": {
       "get": {
         "tags": ["Superadmin"],
-        "summary": "Account detail with owner, user counts and recent audit (superadmin)",
+        "summary": "Account detail with owner, user counts and recent audit (superadmin; platform team without the audit)",
         "security": [{ "bearerAuth": [] }],
         "parameters": [
           {
@@ -15566,7 +15619,7 @@
     "/api/v1/admin/accounts/{id}/impersonate": {
       "post": {
         "tags": ["Superadmin"],
-        "summary": "View as the account owner for 30 minutes (no refresh cookie; audited)",
+        "summary": "Log in as the account owner (no refresh cookie; audited). Platform team: `view` / `act` only",
         "security": [{ "bearerAuth": [] }],
         "parameters": [
           {
@@ -16589,6 +16642,283 @@
           },
           "403": {
             "description": "Missing permission, disabled user, suspended account or impersonation block",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ErrorEnvelope" } }
+            }
+          },
+          "422": {
+            "description": "Validation failed / invalid code (VALIDATION_FAILED, AUTH_CODE_INVALID)",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ErrorEnvelope" } }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/platform-team": {
+      "get": {
+        "tags": ["Superadmin"],
+        "summary": "Platform team: superadmins and staff (superadmin)",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": { "type": "boolean", "enum": [true] },
+                    "data": {
+                      "type": "array",
+                      "items": { "$ref": "#/components/schemas/PlatformMember" }
+                    }
+                  },
+                  "required": ["success", "data"]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing / invalid / expired token (AUTH_UNAUTHENTICATED, AUTH_TOKEN_EXPIRED)",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ErrorEnvelope" } }
+            }
+          },
+          "403": {
+            "description": "Missing permission, disabled user, suspended account or impersonation block",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ErrorEnvelope" } }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": ["Superadmin"],
+        "summary": "Add a platform team member (staff) with a password (superadmin)",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 80,
+                    "example": "Ravi Kumar"
+                  },
+                  "email": {
+                    "type": "string",
+                    "maxLength": 254,
+                    "format": "email",
+                    "example": "asha@example.com"
+                  },
+                  "password": { "type": "string", "minLength": 1, "maxLength": 200 }
+                },
+                "required": ["name", "email", "password"],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": { "type": "boolean", "enum": [true] },
+                    "data": { "$ref": "#/components/schemas/PlatformMember" }
+                  },
+                  "required": ["success", "data"]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing / invalid / expired token (AUTH_UNAUTHENTICATED, AUTH_TOKEN_EXPIRED)",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ErrorEnvelope" } }
+            }
+          },
+          "403": {
+            "description": "Missing permission, disabled user, suspended account or impersonation block",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ErrorEnvelope" } }
+            }
+          },
+          "409": {
+            "description": "Conflict (CONFLICT_DUPLICATE / CONFLICT_INVALID_STATE)",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ErrorEnvelope" } }
+            }
+          },
+          "422": {
+            "description": "Validation failed / invalid code (VALIDATION_FAILED, AUTH_CODE_INVALID)",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ErrorEnvelope" } }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/platform-team/{id}": {
+      "patch": {
+        "tags": ["Superadmin"],
+        "summary": "Rename, disable or enable a team member; disabling ends their sessions (superadmin)",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          {
+            "schema": { "type": "string", "pattern": "^[a-f0-9]{24}$/i" },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+                  "status": { "type": "string", "enum": ["active", "disabled"] }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": { "type": "boolean", "enum": [true] },
+                    "data": { "$ref": "#/components/schemas/PlatformMember" }
+                  },
+                  "required": ["success", "data"]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing / invalid / expired token (AUTH_UNAUTHENTICATED, AUTH_TOKEN_EXPIRED)",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ErrorEnvelope" } }
+            }
+          },
+          "403": {
+            "description": "Missing permission, disabled user, suspended account or impersonation block",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ErrorEnvelope" } }
+            }
+          },
+          "404": {
+            "description": "Not found in this account (RESOURCE_NOT_FOUND)",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ErrorEnvelope" } }
+            }
+          },
+          "422": {
+            "description": "Validation failed / invalid code (VALIDATION_FAILED, AUTH_CODE_INVALID)",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ErrorEnvelope" } }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": ["Superadmin"],
+        "summary": "Remove a team member; their sessions end (superadmin)",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          {
+            "schema": { "type": "string", "pattern": "^[a-f0-9]{24}$/i" },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "204": { "description": "No content" },
+          "401": {
+            "description": "Missing / invalid / expired token (AUTH_UNAUTHENTICATED, AUTH_TOKEN_EXPIRED)",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ErrorEnvelope" } }
+            }
+          },
+          "403": {
+            "description": "Missing permission, disabled user, suspended account or impersonation block",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ErrorEnvelope" } }
+            }
+          },
+          "404": {
+            "description": "Not found in this account (RESOURCE_NOT_FOUND)",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ErrorEnvelope" } }
+            }
+          },
+          "409": {
+            "description": "Conflict (CONFLICT_DUPLICATE / CONFLICT_INVALID_STATE)",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ErrorEnvelope" } }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/platform-team/{id}/password": {
+      "post": {
+        "tags": ["Superadmin"],
+        "summary": "Set a team member's password; their sessions end (superadmin)",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          {
+            "schema": { "type": "string", "pattern": "^[a-f0-9]{24}$/i" },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "password": { "type": "string", "minLength": 1, "maxLength": 200 }
+                },
+                "required": ["password"],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": { "description": "No content" },
+          "401": {
+            "description": "Missing / invalid / expired token (AUTH_UNAUTHENTICATED, AUTH_TOKEN_EXPIRED)",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ErrorEnvelope" } }
+            }
+          },
+          "403": {
+            "description": "Missing permission, disabled user, suspended account or impersonation block",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ErrorEnvelope" } }
+            }
+          },
+          "404": {
+            "description": "Not found in this account (RESOURCE_NOT_FOUND)",
             "content": {
               "application/json": { "schema": { "$ref": "#/components/schemas/ErrorEnvelope" } }
             }
