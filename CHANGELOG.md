@@ -25,6 +25,11 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ### Fixed
 
+- **Managed number business profile / photo: "Route GET:/v3/business/…/whatsapp_business_profile not found"** — 2026-12-28
+  - Pinnacle answers its documented profile route with "Route … not found", so a managed number's business profile could not be read, updated or given a photo.
+  - A managed number with our Meta app's token saved (Meta calling, calls or events mode, with `whatsapp_business_management`) now reads and writes its profile and uploads the photo over Meta Graph with that token. Messages, templates, calls and billing stay on Pinnacle. Without that token the profile still goes to Pinnacle (connect Meta calling on the number to fix it).
+  - A refused Meta token shows Meta's words and never marks the number "needs reconnect" (its Pinnacle key is fine).
+
 - **Add managed number: "Unexpected Meta response (user.details)"** — 2026-12-19
   - One number without its ids (or any other small difference) in Pinnacle's `getuserdetails` answer refused the whole key check. Rows without ids, a single row and a bare list are read now.
   - When the answer still can't be read, or has rows without ids, the number and its WABA read with the same key decide — when adding a number, replacing its key and in the health check. (The first version used the WABA's number list, which Pinnacle may close to a managed key.)

@@ -4,6 +4,7 @@ import { Types } from 'mongoose';
 import { beforeEach, describe, expect, it } from 'vitest';
 
 import { partnerFailed } from '../../src/core/meta/fake-pinnacle';
+import { buildFakeCode } from '../../src/core/meta/fake.client';
 import { ConversationModel, type ConversationDoc } from '../../src/db/models/conversation.model';
 import { MessageModel } from '../../src/db/models/message.model';
 import {
@@ -22,6 +23,7 @@ import { receivePinnacleWebhook } from '../../src/modules/whatsapp/pinnacle-webh
 import {
   getBusinessProfile,
   updateBusinessProfile,
+  updateProfilePhoto,
 } from '../../src/modules/whatsapp/profile.service';
 import { processWebhookEvent } from '../../src/modules/whatsapp/webhook-processor';
 import { useTestDb } from '../helpers/db';
@@ -34,6 +36,7 @@ const { state } = world;
 
 let conv: ConversationDoc;
 let users: Awaited<ReturnType<typeof world.setup>>['users'];
+let signup: Awaited<ReturnType<typeof world.setup>>['signup'];
 let n = 0;
 const customer = () => {
   n += 1;
@@ -46,7 +49,7 @@ const customer = () => {
  */
 const managed = async () => {
   const setup = await world.setup();
-  const { signup } = setup;
+  signup = setup.signup;
   users = setup.users;
   const from = customer();
   const mediaId = await world.w.fake.putMedia(mediaFixture('sample.jpg'), 'image/jpeg');
@@ -181,6 +184,100 @@ describe('per-channel routing (PN D7)', () => {
     ).catch((e: unknown) => e)) as { code: string; details: { message: string }[] };
     expect(err.code).toBe('WA_PROVIDER_ERROR');
     expect(err.details[0]?.message).toContain('Profile not available');
+  });
+
+  describe('business profile over our Meta app (Pinnacle has no profile route)', () => {
+    /** A square PNG header (imageSize reads IHDR); the fake Meta takes any non-empty bytes. */
+    const png = (px: number) => {
+      const b = Buffer.alloc(33);
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(b, 0);
+      b.writeUInt32BE(13, 8);
+      b.write('IHDR', 12, 'latin1');
+      b.writeUInt32BE(px, 16);
+      b.writeUInt32BE(px, 20);
+      return b;
+    };
+    const id = () => state.channel._id.toString();
+    /** Our app's token for the number's WABA, saved the way Meta calling (events) saves it. */
+    const saveMetaToken = async (scopes: string[], token?: string) => {
+      const metaToken =
+        token ??
+        (
+          await world.w.fake.exchangeCode(
+            buildFakeCode({
+              businessName: signup.businessName,
+              phone: signup.phone,
+              displayName: signup.businessName,
+              mode: 'cloud_api',
+              outcome: 'finish',
+            }),
+          )
+        ).accessToken;
+      await WhatsAppChannelModel.updateOne(
+        { _id: state.channel._id },
+        {
+          $set: {
+            'metaCalling.status': 'on',
+            'metaCalling.mode': 'events',
+            'metaCalling.tokenSealed': sealSecret(world.w.ctx, metaToken),
+            'metaCalling.scopes': scopes,
+          },
+        },
+      );
+      await world.w.redis.del(`wa-profile-${id()}`);
+      world.w.pinnacle.calls.length = 0;
+      world.w.fake.calls.length = 0;
+    };
+    const BOTH = ['whatsapp_business_management', 'whatsapp_business_messaging'];
+
+    it('a saved Meta token: profile read, update and photo go to Meta, not Pinnacle', async () => {
+      await saveMetaToken(BOTH);
+      await getBusinessProfile(world.w.ctx, state.acc.account._id, id());
+      await updateBusinessProfile(
+        world.w.ctx,
+        state.acc.account._id,
+        id(),
+        { about: 'Over Meta' },
+        userActor(),
+      );
+      const after = await updateProfilePhoto(
+        world.w.ctx,
+        state.acc.account._id,
+        id(),
+        png(192),
+        userActor(),
+      );
+      expect(after.about).toBe('Over Meta');
+      expect(metaOps()).toEqual(
+        expect.arrayContaining([
+          'getBusinessProfile',
+          'updateBusinessProfile',
+          'uploadProfilePhoto',
+        ]),
+      );
+      expect(
+        pinOps().filter((op) =>
+          ['getBusinessProfile', 'updateBusinessProfile', 'uploadProfilePhoto'].includes(op),
+        ),
+      ).toEqual([]);
+    });
+
+    it('a token without the management scope stays on Pinnacle', async () => {
+      await saveMetaToken(['whatsapp_business_messaging']);
+      await getBusinessProfile(world.w.ctx, state.acc.account._id, id());
+      expect(pinOps()).toContain('getBusinessProfile');
+    });
+
+    it("a refused Meta token shows Meta's words and keeps the number connected", async () => {
+      await saveMetaToken(BOTH, 'not-a-real-token');
+      const err = (await getBusinessProfile(world.w.ctx, state.acc.account._id, id()).catch(
+        (e: unknown) => e,
+      )) as { code: string };
+      expect(err.code).toBe('META_API_ERROR');
+      expect(pinOps()).not.toContain('getBusinessProfile');
+      const channel = await WhatsAppChannelModel.findById(state.channel._id).lean();
+      expect(channel?.status).toBe('connected');
+    });
   });
 
   it('TPL: an API-key template create submits through Pinnacle', async () => {

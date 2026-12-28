@@ -4,6 +4,7 @@ import {
   isMetaApiError,
   type MetaBusinessProfile,
   type MetaBusinessProfileUpdate,
+  type MetaClient,
 } from '../../core/meta';
 import {
   WhatsAppChannelModel,
@@ -12,18 +13,51 @@ import {
 import { AppError, NotFoundError, ValidationError } from '../../shared/errors/app-error';
 
 import { auditChannel, markNeedsReconnect, type WaActor } from './channel-status';
-import { clientFor, openSecret, type WhatsAppContext } from './context';
+import { clientFor, isPinnacle, openSecret, type WhatsAppContext } from './context';
 import { metaApiError } from './errors';
 
 const CACHE_SEC = 300;
 const cacheKey = (channelId: string) => `wa-profile-${channelId}`;
+
+/** The Meta scope a token needs to read / write a number's business profile. */
+const PROFILE_SCOPE = 'whatsapp_business_management';
+
+interface ProfileRoute {
+  api: MetaClient;
+  token: string;
+  /** true = our Meta app's token on a managed number (not the channel's own key). */
+  viaMeta: boolean;
+}
+
+/**
+ * Where a number's profile calls go. Pinnacle has no business profile route
+ * (`GET /v3/business/{phone}/whatsapp_business_profile` → "Route … not found"), so a managed
+ * number with our Meta app's token saved (Meta calling, both WhatsApp scopes) reads and
+ * writes its profile and photo over Meta Graph. Every other number: `clientFor`.
+ */
+export const profileRouteOf = (
+  ctx: Pick<WhatsAppContext, 'meta' | 'pinnacle' | 'key'>,
+  channel: Pick<WhatsAppChannelDoc, 'provider' | 'metaCalling'>,
+  channelToken: string,
+): ProfileRoute => {
+  const sealed = channel.metaCalling?.tokenSealed;
+  if (isPinnacle(channel) && sealed && channel.metaCalling?.scopes.includes(PROFILE_SCOPE)) {
+    try {
+      // meta-only: our app's token on the managed number (its WABA, verified at enable)
+      return { api: ctx.meta, token: openSecret(ctx, sealed), viaMeta: true };
+    } catch {
+      // unreadable token → the partner, as before
+    }
+  }
+  return { api: clientFor(ctx, channel), token: channelToken, viaMeta: false };
+};
 
 const access = async (ctx: WhatsAppContext, accountId: Types.ObjectId, channelId: string) => {
   const channel = await WhatsAppChannelModel.findOne({
     _id: new Types.ObjectId(channelId),
     accountId,
   })
-    .select('+tokenSealed')
+    .select('+tokenSealed +metaCalling.tokenSealed')
     .lean<WhatsAppChannelDoc>();
   if (!channel) throw new NotFoundError('WhatsApp number not found');
   if (
@@ -35,7 +69,7 @@ const access = async (ctx: WhatsAppContext, accountId: Types.ObjectId, channelId
   }
   return {
     channel,
-    token: openSecret(ctx, channel.tokenSealed),
+    route: profileRouteOf(ctx, channel, openSecret(ctx, channel.tokenSealed)),
     phoneNumberId: channel.phoneNumberId,
   };
 };
@@ -43,14 +77,16 @@ const access = async (ctx: WhatsAppContext, accountId: Types.ObjectId, channelId
 const metaCall = async <T>(
   ctx: WhatsAppContext,
   channel: WhatsAppChannelDoc,
-  fn: () => Promise<T>,
+  route: ProfileRoute,
+  fn: (api: MetaClient, token: string) => Promise<T>,
   op: string,
 ) => {
   try {
-    return await fn();
+    return await fn(route.api, route.token);
   } catch (err) {
     if (isMetaApiError(err)) {
-      if (err.tokenInvalid) await markNeedsReconnect(ctx, channel);
+      // our Meta token failing says nothing about the number's own (partner) key
+      if (err.tokenInvalid && !route.viaMeta) await markNeedsReconnect(ctx, channel);
       // Meta's / the partner's own words reach the panel (they were hidden behind "code N")
       throw metaApiError(err, op);
     }
@@ -65,12 +101,13 @@ export const getBusinessProfile = async (
   channelId: string,
 ): Promise<MetaBusinessProfile> => {
   const cached = await ctx.redis.get(cacheKey(channelId));
-  const { channel, token, phoneNumberId } = await access(ctx, accountId, channelId);
+  const { channel, route, phoneNumberId } = await access(ctx, accountId, channelId);
   if (cached) return JSON.parse(cached) as MetaBusinessProfile;
   const profile = await metaCall(
     ctx,
     channel,
-    () => clientFor(ctx, channel).getBusinessProfile(token, phoneNumberId),
+    route,
+    (api, token) => api.getBusinessProfile(token, phoneNumberId),
     'profile_get',
   );
   await ctx.redis.set(cacheKey(channelId), JSON.stringify(profile), 'EX', CACHE_SEC);
@@ -85,11 +122,12 @@ export const updateBusinessProfile = async (
   fields: MetaBusinessProfileUpdate,
   actor: WaActor,
 ): Promise<MetaBusinessProfile> => {
-  const { channel, token, phoneNumberId } = await access(ctx, accountId, channelId);
+  const { channel, route, phoneNumberId } = await access(ctx, accountId, channelId);
   await metaCall(
     ctx,
     channel,
-    () => clientFor(ctx, channel).updateBusinessProfile(token, phoneNumberId, fields),
+    route,
+    (api, token) => api.updateBusinessProfile(token, phoneNumberId, fields),
     'profile_update',
   );
   await ctx.redis.del(cacheKey(channelId));
@@ -155,12 +193,12 @@ export const updateProfilePhoto = async (
       },
     ]);
   }
-  const { channel, token } = await access(ctx, accountId, channelId);
+  const { channel, route } = await access(ctx, accountId, channelId);
   const handle = await metaCall(
     ctx,
     channel,
-    () =>
-      clientFor(ctx, channel).uploadProfilePhoto(token, bytes, png ? 'image/png' : 'image/jpeg'),
+    route,
+    (api, token) => api.uploadProfilePhoto(token, bytes, png ? 'image/png' : 'image/jpeg'),
     'profile_photo',
   );
   return updateBusinessProfile(ctx, accountId, channelId, { profilePictureHandle: handle }, actor);
